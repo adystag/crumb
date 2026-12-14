@@ -30,14 +30,13 @@ const (
 
 // Options configures a runtime NDJSON plugin Source.
 type Options struct {
-	Name       string
-	Command    []string
-	Timeout    time.Duration
-	Env        []string
-	IgnorePath func(path string) bool
-	Enricher   *source.Enricher
-	Warn       func(msg string)
-	Verbose    func(msg string)
+	Name     string
+	Command  []string
+	Timeout  time.Duration
+	Env      []string
+	Enricher *source.Enricher
+	Warn     func(msg string)
+	Verbose  func(msg string)
 }
 
 // Source executes an external command plugin and parses its NDJSON stdout into Entries.
@@ -112,7 +111,7 @@ func (s *Source) Discover(ctx context.Context) ([]model.Entry, error) {
 			if len(trimmed) == 0 {
 				return nil
 			}
-			entry, include, parseErr := s.parseLine(lineNum, trimmed, enricher)
+			entry, parseErr := s.parseLine(lineNum, trimmed, enricher)
 			if parseErr != nil {
 				parseFailed = true
 				return parseErr
@@ -121,9 +120,7 @@ func (s *Source) Discover(ctx context.Context) ([]model.Entry, error) {
 				return nil
 			}
 			seenIDs[entry.ID] = struct{}{}
-			if include {
-				entries = append(entries, entry)
-			}
+			entries = append(entries, entry)
 			return nil
 		},
 		OnStderr: func(msg string) {
@@ -150,14 +147,14 @@ func (s *Source) Discover(ctx context.Context) ([]model.Entry, error) {
 	return entries, nil
 }
 
-func (s *Source) parseLine(lineNum int, trimmed []byte, enricher *source.Enricher) (model.Entry, bool, error) {
+func (s *Source) parseLine(lineNum int, trimmed []byte, enricher *source.Enricher) (model.Entry, error) {
 	if trimmed[0] != '{' {
-		return model.Entry{}, false, fmt.Errorf("line %d: expected JSON object", lineNum)
+		return model.Entry{}, fmt.Errorf("line %d: expected JSON object", lineNum)
 	}
 
 	var raw ndjsonLine
 	if err := json.Unmarshal(trimmed, &raw); err != nil {
-		return model.Entry{}, false, fmt.Errorf("line %d: malformed JSON: %w", lineNum, err)
+		return model.Entry{}, fmt.Errorf("line %d: malformed JSON: %w", lineNum, err)
 	}
 
 	hasPath := strings.TrimSpace(raw.Path) != ""
@@ -179,9 +176,6 @@ func (s *Source) parseLine(lineNum int, trimmed []byte, enricher *source.Enriche
 		if strings.TrimSpace(entry.Name) == "" {
 			entry.Name = filepath.Base(cleanPath)
 		}
-		if s.opts.IgnorePath != nil && s.opts.IgnorePath(entry.Path) {
-			return entry, false, nil
-		}
 		if err := enricher.Enrich(&entry); err != nil {
 			if errors.Is(err, fs.ErrPermission) && s.opts.Warn != nil {
 				s.opts.Warn(fmt.Sprintf("crumb: warning: %s: %v", entry.Path, err))
@@ -189,16 +183,16 @@ func (s *Source) parseLine(lineNum int, trimmed []byte, enricher *source.Enriche
 		}
 	} else {
 		if strings.TrimSpace(raw.ID) == "" {
-			return model.Entry{}, false, fmt.Errorf("line %d: missing required field \"id\" when \"path\" is omitted", lineNum)
+			return model.Entry{}, fmt.Errorf("line %d: missing required field \"id\" when \"path\" is omitted", lineNum)
 		}
 		if strings.TrimSpace(raw.Name) == "" {
-			return model.Entry{}, false, fmt.Errorf("line %d: missing required field \"name\" when \"path\" is omitted", lineNum)
+			return model.Entry{}, fmt.Errorf("line %d: missing required field \"name\" when \"path\" is omitted", lineNum)
 		}
 		entry.ID = raw.ID
 		entry.Name = raw.Name
 	}
 
-	return entry, true, nil
+	return entry, nil
 }
 
 func formatPluginErr(msg, stderrOut string) error {

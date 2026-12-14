@@ -9,7 +9,7 @@ import (
 )
 
 // WritePlain writes entries to w one per line using Path when present, otherwise ID.
-func WritePlain(w io.Writer, entries []model.AuditEntry) error {
+func WritePlain(w io.Writer, entries []model.Entry) error {
 	if len(entries) == 0 {
 		return nil
 	}

@@ -6,22 +6,22 @@ import (
 	"github.com/adystag/crumb/internal/model"
 )
 
-func TestSortAuditEntriesOrdersBySourceThenID(t *testing.T) {
-	entries := []model.AuditEntry{
-		{Entry: model.Entry{Source: "path", ID: "/usr/local/bin/rg", Name: "rg"}},
-		{Entry: model.Entry{Source: "nvm", ID: "/home/u/.nvm/versions/node/v22.0.0/bin/node", Name: "node"}},
-		{Entry: model.Entry{Source: "path", ID: "/usr/bin/rg", Name: "rg"}},
-		{Entry: model.Entry{Source: "flatpak", ID: "user/org.mozilla.firefox/x86_64/stable", Name: "org.mozilla.firefox"}},
+func TestSortEntriesOrdersBySourceThenID(t *testing.T) {
+	entries := []model.Entry{
+		{Source: "path", ID: "/usr/local/bin/rg", Name: "rg"},
+		{Source: "nvm", ID: "/home/u/.nvm/versions/node/v22.0.0", Name: "v22.0.0"},
+		{Source: "path", ID: "/usr/bin/rg", Name: "rg"},
+		{Source: "flatpak", ID: "user/org.mozilla.firefox/x86_64/stable", Name: "org.mozilla.firefox"},
 	}
 
-	model.SortAuditEntries(entries)
+	model.SortEntries(entries)
 
 	want := []struct {
 		source string
 		id     string
 	}{
 		{"flatpak", "user/org.mozilla.firefox/x86_64/stable"},
-		{"nvm", "/home/u/.nvm/versions/node/v22.0.0/bin/node"},
+		{"nvm", "/home/u/.nvm/versions/node/v22.0.0"},
 		{"path", "/usr/bin/rg"},
 		{"path", "/usr/local/bin/rg"},
 	}

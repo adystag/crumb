@@ -17,9 +17,8 @@ type BaselineIndex interface {
 	Contains(source, id string) bool
 }
 
-// Evaluator determines whether discovered Entries match Ignored or Exempt rules.
+// Evaluator determines whether discovered Entries match Exempt rules.
 type Evaluator interface {
-	IsIgnored(path string) bool
 	IsExempt(source, path string) bool
 }
 
@@ -31,7 +30,7 @@ type SourceError struct {
 
 // Result holds the merged outcome of running enabled Sources.
 type Result struct {
-	Entries          []model.AuditEntry
+	Entries          []model.Entry
 	Succeeded        int
 	SucceededSources []string
 	SourceErrors     []SourceError
@@ -120,59 +119,37 @@ func (r Runner) Run(ctx context.Context, sources []source.Source) (Result, error
 		}
 	}
 
-	res.Entries = make([]model.AuditEntry, 0, len(rawEntries))
+	res.Entries = make([]model.Entry, 0, len(rawEntries))
 	for _, e := range rawEntries {
 		if e.Source == "path" && e.Path != "" {
 			if _, owned := specializedPaths[source.CanonicalEntryPath(e)]; owned {
 				continue
 			}
 		}
-		res.Entries = append(res.Entries, model.AuditEntry{Entry: e})
+		res.Entries = append(res.Entries, e)
 	}
 
 	slices.Sort(res.SucceededSources)
-	model.SortAuditEntries(res.Entries)
+	model.SortEntries(res.Entries)
 	return res, nil
 }
 
-// Evaluate filters discovered Entries against Ignored Paths, Baseline suppression,
-// Exempt Paths, Exempt Sources, and --all according to Spec Section 6.3.
-func Evaluate(entries []model.AuditEntry, b BaselineIndex, rules Evaluator, includeAll bool) []model.AuditEntry {
-	filtered := make([]model.AuditEntry, 0, len(entries))
+// Evaluate filters discovered Entries against Baseline suppression,
+// Exempt Paths, Exempt Sources, and --all.
+func Evaluate(entries []model.Entry, b BaselineIndex, rules Evaluator, includeAll bool) []model.Entry {
+	filtered := make([]model.Entry, 0, len(entries))
 	for _, e := range entries {
-		if rules != nil && e.Path != "" && rules.IsIgnored(e.Path) {
-			continue
-		}
 		if includeAll || b == nil {
-			e.Exempt = false
 			filtered = append(filtered, e)
 			continue
 		}
 		if !b.Contains(e.Source, e.ID) {
-			e.Exempt = false
 			filtered = append(filtered, e)
 			continue
 		}
 		if rules != nil && rules.IsExempt(e.Source, e.Path) {
-			e.Exempt = true
 			filtered = append(filtered, e)
 		}
-	}
-	return filtered
-}
-
-// FilterIgnored removes Entries matched by Ignored Paths (used during crumb init
-// while retaining Exempt Path Entries in the Baseline).
-func FilterIgnored(entries []model.Entry, rules Evaluator) []model.Entry {
-	if rules == nil {
-		return entries
-	}
-	filtered := make([]model.Entry, 0, len(entries))
-	for _, e := range entries {
-		if e.Path != "" && rules.IsIgnored(e.Path) {
-			continue
-		}
-		filtered = append(filtered, e)
 	}
 	return filtered
 }

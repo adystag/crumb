@@ -1,15 +1,15 @@
 # Crumb
 
-A personal Linux inventory and setup-drift auditor that tracks executables and applications installed after an initial snapshot.
+A personal Linux inventory and setup-drift auditor that tracks executables, applications, and runtimes installed after an initial snapshot.
 
 ## Language
 
 **Entry**:
-A single installed executable or application discovered by a Source, uniquely identified within its Source for Baseline comparison.
+A single installed executable, application, or runtime discovered by a Source, uniquely identified within its Source for Baseline comparison.
 _Avoid_: item, artifact, binary, record
 
 **Baseline**:
-The reference snapshot of already-present Entries captured during initialization, used to suppress pre-existing Entries from audit output.
+The reference snapshot of already-present Entries (from `$PATH` and plugins) captured during initialization, used to suppress pre-existing Entries from audit output.
 _Avoid_: database, note, inventory db
 
 **Source**:
@@ -20,6 +20,6 @@ _Avoid_: provider, collector, scanner, backend
 A configured filesystem path whose Entries are always reported in audit output even when present in the Baseline.
 _Avoid_: blacklist, blacklisted path, always-list path
 
-**Ignored Path**:
-A configured filesystem path whose Entries are never reported in audit output.
-_Avoid_: excluded path, hidden path, whitelist
+**Exempt Source**:
+A configured Source whose Entries are always reported in audit output even when present in the Baseline.
+_Avoid_: always-list source, unbaselined source

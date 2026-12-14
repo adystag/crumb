@@ -382,7 +382,7 @@ func TestCrumbMultiSourceAndFailureModesBinaryIntegration(t *testing.T) {
 		return code, stdout.String(), stderr.String()
 	}
 
-	// 1. Healthy init across path + nvm + flatpak + cargo.
+	// 1. Healthy init records only baselined sources (cargo + path), skipping live built-ins (nvm, flatpak).
 	code, _, stderr := runCmd(baseEnv, "init", "--config", healthyCfg)
 	if code != 0 {
 		t.Fatalf("healthy init exit = %d, want 0 (stderr=%q)", code, stderr)
@@ -391,14 +391,23 @@ func TestCrumbMultiSourceAndFailureModesBinaryIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatalf("baseline.Load() error: %v", err)
 	}
-	if strings.Join(b.Sources, ",") != "cargo,flatpak,nvm,path" {
-		t.Errorf("baseline sources = %v, want [cargo flatpak nvm path]", b.Sources)
+	if strings.Join(b.Sources, ",") != "cargo,path" {
+		t.Errorf("baseline sources = %v, want [cargo path]", b.Sources)
 	}
 
-	// Clean audit exits 0 with empty stdout/stderr.
+	// Post-init audit exits 0 and emits live flatpak + nvm version + active $NVM_DIR path binary (no stderr).
+	nvmV22Dir := filepath.Dir(nvmV22Bin)
 	code, stdout, stderr := runCmd(baseEnv, "--config", healthyCfg)
-	if code != 0 || stdout != "" || stderr != "" {
-		t.Fatalf("clean audit got code=%d stdout=%q stderr=%q", code, stdout, stderr)
+	if code != 0 || stderr != "" {
+		t.Fatalf("post-init audit got code=%d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+	for _, want := range []string{"[flatpak]", "org.mozilla.firefox (user, stable)", "[nvm]", nvmV22Dir, "[path]", filepath.Join(nvmV22Bin, "node")} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("post-init audit stdout missing %q:\n%s", want, stdout)
+		}
+	}
+	if strings.Contains(stdout, "[exempt]") {
+		t.Errorf("post-init audit stdout must not contain [exempt]:\n%s", stdout)
 	}
 
 	// Drift across all 4 ecosystems surfaces in canonical (source, id) order.
@@ -426,8 +435,8 @@ func TestCrumbMultiSourceAndFailureModesBinaryIntegration(t *testing.T) {
 	if err := json.Unmarshal([]byte(stdout), &driftItems); err != nil {
 		t.Fatalf("drift stdout invalid JSON: %v\n%s", err, stdout)
 	}
-	if len(driftItems) != 4 {
-		t.Fatalf("drift items = %d (%+v), want 4", len(driftItems), driftItems)
+	if len(driftItems) != 7 {
+		t.Fatalf("drift items = %d (%+v), want 7", len(driftItems), driftItems)
 	}
 
 	// 2. ErrUnavailable: absent nvm and flatpak omitted from baseline on init without error.
@@ -451,7 +460,7 @@ func TestCrumbMultiSourceAndFailureModesBinaryIntegration(t *testing.T) {
 		t.Errorf("unavail baseline sources = %v, want [cargo path]", ub.Sources)
 	}
 
-	// 3. All-or-nothing init: failing flatpak + broken plugin aborts init and leaves baseline.json untouched.
+	// 3. All-or-nothing init: failing broken plugin aborts init and leaves baseline.json untouched.
 	origBytes, err := os.ReadFile(baselinePath)
 	if err != nil {
 		t.Fatal(err)
@@ -466,8 +475,8 @@ func TestCrumbMultiSourceAndFailureModesBinaryIntegration(t *testing.T) {
 	if stdout != "" {
 		t.Errorf("failing init stdout = %q, want empty", stdout)
 	}
-	if !strings.Contains(stderr, "flatpak binary error") || !strings.Contains(stderr, "broken plugin stderr") {
-		t.Errorf("failing init stderr = %q, want both source errors", stderr)
+	if !strings.Contains(stderr, "broken plugin stderr") {
+		t.Errorf("failing init stderr = %q, want broken plugin stderr", stderr)
 	}
 	afterBytes, err := os.ReadFile(baselinePath)
 	if err != nil {

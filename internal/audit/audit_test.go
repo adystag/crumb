@@ -368,22 +368,22 @@ func TestRunnerErrUnavailableAndAllFailed(t *testing.T) {
 func TestEvaluateSuppressesBaselineMatchesUnlessIncludeAll(t *testing.T) {
 	b := baseline.New(time.Now(), "0.1.0", []string{"path", "nvm"}, []model.Entry{
 		{Source: "path", ID: "/usr/bin/ls", Name: "ls", Path: "/usr/bin/ls"},
-		{Source: "nvm", ID: "/home/u/.nvm/v22/bin/node", Name: "node", Path: "/home/u/.nvm/v22/bin/node"},
+		{Source: "nvm", ID: "/home/u/.nvm/versions/node/v22.0.0", Name: "v22.0.0", Path: "/home/u/.nvm/versions/node/v22.0.0"},
 	})
 
-	entries := []model.AuditEntry{
-		{Entry: model.Entry{Source: "nvm", ID: "/home/u/.nvm/v22/bin/node", Name: "node"}},
-		{Entry: model.Entry{Source: "path", ID: "/usr/bin/ls", Name: "ls"}},
-		{Entry: model.Entry{Source: "path", ID: "/usr/local/bin/rg", Name: "rg"}},
+	entries := []model.Entry{
+		{Source: "nvm", ID: "/home/u/.nvm/versions/node/v22.0.0", Name: "v22.0.0"},
+		{Source: "path", ID: "/usr/bin/ls", Name: "ls"},
+		{Source: "path", ID: "/usr/local/bin/rg", Name: "rg"},
 		// Same ID under a different Source must NOT be suppressed.
-		{Entry: model.Entry{Source: "path", ID: "/home/u/.nvm/v22/bin/node", Name: "node"}},
+		{Source: "path", ID: "/home/u/.nvm/versions/node/v22.0.0", Name: "v22.0.0"},
 	}
 
 	diffed := audit.Evaluate(entries, b, nil, false)
 	if len(diffed) != 2 {
 		t.Fatalf("len(diffed) = %d (%+v), want 2", len(diffed), diffed)
 	}
-	if diffed[0].ID != "/usr/local/bin/rg" || diffed[1].Source != "path" || diffed[1].ID != "/home/u/.nvm/v22/bin/node" {
+	if diffed[0].ID != "/usr/local/bin/rg" || diffed[1].Source != "path" || diffed[1].ID != "/home/u/.nvm/versions/node/v22.0.0" {
 		t.Errorf("unexpected diffed entries: %+v", diffed)
 	}
 
@@ -398,106 +398,63 @@ func TestEvaluateSuppressesBaselineMatchesUnlessIncludeAll(t *testing.T) {
 	}
 }
 
-func TestEvaluateAppliesSpec63PrecedenceAndExemptFlag(t *testing.T) {
+func TestEvaluateAppliesExemptPathsAndExemptSources(t *testing.T) {
 	b := baseline.New(time.Now(), "0.1.0", []string{"path", "nvm", "flatpak"}, []model.Entry{
 		{Source: "path", ID: "/usr/bin/ls", Name: "ls", Path: "/usr/bin/ls"},
 		{Source: "path", ID: "/home/u/.local/bin/fd", Name: "fd", Path: "/home/u/.local/bin/fd"},
-		{Source: "path", ID: "/home/u/.local/bin/noisy/spam", Name: "spam", Path: "/home/u/.local/bin/noisy/spam"},
-		{Source: "nvm", ID: "/home/u/.nvm/v20/bin/node", Name: "node", Path: "/home/u/.nvm/v20/bin/node"},
-		{Source: "nvm", ID: "/home/u/.nvm/v22/bin/node", Name: "node", Path: "/home/u/.nvm/v22/bin/node"},
+		{Source: "nvm", ID: "/home/u/.nvm/versions/node/v22.0.0", Name: "v22.0.0", Path: "/home/u/.nvm/versions/node/v22.0.0"},
 		{Source: "flatpak", ID: "user/org.mozilla.firefox/x86_64/stable", Name: "org.mozilla.firefox"},
 	})
 
 	rules, err := filter.New(filter.Options{
-		ConfigExemptPaths:  []string{"/home/u/.local/bin"},
-		ConfigIgnoredPaths: []string{"/home/u/.local/bin/noisy", "/home/u/.nvm/v20/bin", "/opt/ignored"},
-		ExemptSources:      []string{"nvm", "flatpak"},
+		ConfigExemptPaths: []string{"/home/u/.local/bin"},
+		ExemptSources:     []string{"nvm", "flatpak"},
 	})
 	if err != nil {
 		t.Fatalf("filter.New() error: %v", err)
 	}
 
-	discovered := []model.AuditEntry{
-		{Entry: model.Entry{Source: "flatpak", ID: "user/org.mozilla.firefox/x86_64/stable", Name: "org.mozilla.firefox"}},
-		{Entry: model.Entry{Source: "nvm", ID: "/home/u/.nvm/v20/bin/node", Name: "node", Path: "/home/u/.nvm/v20/bin/node"}},
-		{Entry: model.Entry{Source: "nvm", ID: "/home/u/.nvm/v22/bin/node", Name: "node", Path: "/home/u/.nvm/v22/bin/node"}},
-		{Entry: model.Entry{Source: "path", ID: "/home/u/.local/bin/fd", Name: "fd", Path: "/home/u/.local/bin/fd"}},
-		{Entry: model.Entry{Source: "path", ID: "/home/u/.local/bin/newexempt", Name: "newexempt", Path: "/home/u/.local/bin/newexempt"}},
-		{Entry: model.Entry{Source: "path", ID: "/home/u/.local/bin/noisy/spam", Name: "spam", Path: "/home/u/.local/bin/noisy/spam"}},
-		{Entry: model.Entry{Source: "path", ID: "/opt/ignored/tool", Name: "tool", Path: "/opt/ignored/tool"}},
-		{Entry: model.Entry{Source: "path", ID: "/usr/bin/ls", Name: "ls", Path: "/usr/bin/ls"}},
-		{Entry: model.Entry{Source: "path", ID: "/usr/local/bin/rg", Name: "rg", Path: "/usr/local/bin/rg"}},
+	discovered := []model.Entry{
+		{Source: "flatpak", ID: "user/org.mozilla.firefox/x86_64/stable", Name: "org.mozilla.firefox"},
+		{Source: "nvm", ID: "/home/u/.nvm/versions/node/v22.0.0", Name: "v22.0.0", Path: "/home/u/.nvm/versions/node/v22.0.0"},
+		{Source: "path", ID: "/home/u/.local/bin/fd", Name: "fd", Path: "/home/u/.local/bin/fd"},
+		{Source: "path", ID: "/home/u/.local/bin/newexempt", Name: "newexempt", Path: "/home/u/.local/bin/newexempt"},
+		{Source: "path", ID: "/usr/bin/ls", Name: "ls", Path: "/usr/bin/ls"},
+		{Source: "path", ID: "/usr/local/bin/rg", Name: "rg", Path: "/usr/local/bin/rg"},
 	}
 
 	got := audit.Evaluate(discovered, b, rules, false)
 	type wantItem struct {
 		source string
 		id     string
-		exempt bool
 	}
 	want := []wantItem{
-		{source: "flatpak", id: "user/org.mozilla.firefox/x86_64/stable", exempt: true},
-		{source: "nvm", id: "/home/u/.nvm/v22/bin/node", exempt: true},
-		{source: "path", id: "/home/u/.local/bin/fd", exempt: true},
-		// Newly added entry under an Exempt Path is not in Baseline, so Exempt=false.
-		{source: "path", id: "/home/u/.local/bin/newexempt", exempt: false},
-		{source: "path", id: "/usr/local/bin/rg", exempt: false},
+		{source: "flatpak", id: "user/org.mozilla.firefox/x86_64/stable"},
+		{source: "nvm", id: "/home/u/.nvm/versions/node/v22.0.0"},
+		{source: "path", id: "/home/u/.local/bin/fd"},
+		{source: "path", id: "/home/u/.local/bin/newexempt"},
+		{source: "path", id: "/usr/local/bin/rg"},
 	}
 
 	if len(got) != len(want) {
 		t.Fatalf("Evaluate() len = %d (%+v), want %d (%+v)", len(got), got, len(want), want)
 	}
 	for i := range want {
-		if got[i].Source != want[i].source || got[i].ID != want[i].id || got[i].Exempt != want[i].exempt {
-			t.Errorf("got[%d] = (%q, %q, exempt=%v), want (%q, %q, exempt=%v)",
-				i, got[i].Source, got[i].ID, got[i].Exempt, want[i].source, want[i].id, want[i].exempt)
+		if got[i].Source != want[i].source || got[i].ID != want[i].id {
+			t.Errorf("got[%d] = (%q, %q), want (%q, %q)",
+				i, got[i].Source, got[i].ID, want[i].source, want[i].id)
 		}
 	}
 
-	// With includeAll=true, all non-ignored entries are returned with Exempt=false.
+	// With includeAll=true, all discovered entries are returned.
 	all := audit.Evaluate(discovered, b, rules, true)
-	if len(all) != 6 {
-		t.Fatalf("Evaluate(includeAll=true) len = %d, want 6 (ignored entries excluded)", len(all))
-	}
-	for _, ae := range all {
-		if ae.Exempt {
-			t.Errorf("Evaluate(includeAll=true) set Exempt=true on %q", ae.ID)
-		}
+	if len(all) != len(discovered) {
+		t.Fatalf("Evaluate(includeAll=true) len = %d, want %d", len(all), len(discovered))
 	}
 
-	// With nil baseline, all non-ignored entries are returned with Exempt=false.
+	// With nil baseline, all discovered entries are returned.
 	noBase := audit.Evaluate(discovered, nil, rules, false)
-	if len(noBase) != 6 {
-		t.Fatalf("Evaluate(nil baseline) len = %d, want 6", len(noBase))
-	}
-	for _, ae := range noBase {
-		if ae.Exempt {
-			t.Errorf("Evaluate(nil baseline) set Exempt=true on %q", ae.ID)
-		}
-	}
-}
-
-func TestFilterIgnoredKeepsExemptAndDropsIgnored(t *testing.T) {
-	rules, err := filter.New(filter.Options{
-		ConfigExemptPaths:  []string{"/home/u/.local/bin"},
-		ConfigIgnoredPaths: []string{"/home/u/.local/bin/noisy", "/usr/sbin"},
-	})
-	if err != nil {
-		t.Fatalf("filter.New() error: %v", err)
-	}
-
-	entries := []model.Entry{
-		{Source: "path", ID: "/home/u/.local/bin/fd", Name: "fd", Path: "/home/u/.local/bin/fd"},
-		{Source: "path", ID: "/home/u/.local/bin/noisy/spam", Name: "spam", Path: "/home/u/.local/bin/noisy/spam"},
-		{Source: "path", ID: "/usr/sbin/ip", Name: "ip", Path: "/usr/sbin/ip"},
-		{Source: "flatpak", ID: "user/app/x86_64/stable", Name: "app"},
-	}
-
-	got := audit.FilterIgnored(entries, rules)
-	if len(got) != 2 {
-		t.Fatalf("FilterIgnored() len = %d (%+v), want 2", len(got), got)
-	}
-	if got[0].ID != "/home/u/.local/bin/fd" || got[1].ID != "user/app/x86_64/stable" {
-		t.Errorf("FilterIgnored() = %+v, want fd and flatpak app", got)
+	if len(noBase) != len(discovered) {
+		t.Fatalf("Evaluate(nil baseline) len = %d, want %d", len(noBase), len(discovered))
 	}
 }

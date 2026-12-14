@@ -28,7 +28,7 @@ type tableRow struct {
 }
 
 // WriteTable writes entries to w as an aligned flat ls -l-style table.
-func WriteTable(w io.Writer, entries []model.AuditEntry, opts TableOptions) error {
+func WriteTable(w io.Writer, entries []model.Entry, opts TableOptions) error {
 	if len(entries) == 0 {
 		return nil
 	}
@@ -185,7 +185,7 @@ func FormatTime(t *time.Time, now time.Time) string {
 	return t.Format("Jan _2 15:04")
 }
 
-func formatTarget(e model.AuditEntry) string {
+func formatTarget(e model.Entry) string {
 	target := e.Path
 	if target == "" {
 		if e.Source == "flatpak" {
@@ -202,9 +202,6 @@ func formatTarget(e model.AuditEntry) string {
 	}
 	if e.SymlinkTarget != "" {
 		target += " -> " + e.SymlinkTarget
-	}
-	if e.Exempt {
-		target += "  [exempt]"
 	}
 	return target
 }

@@ -20,58 +20,49 @@ func TestFormatTableAlignmentModesSizesAndTimestamps(t *testing.T) {
 	recentSingleDay := time.Date(2026, 12, 9, 14, 22, 0, 0, loc)
 	old := time.Date(2025, 1, 5, 8, 0, 0, 0, loc)
 
-	entries := []model.AuditEntry{
+	entries := []model.Entry{
 		{
-			Entry: model.Entry{
-				Source:  "path",
-				ID:      "/usr/local/bin/rg",
-				Name:    "rg",
-				Path:    "/usr/local/bin/rg",
-				Mode:    0o755,
-				Owner:   "adystag",
-				Group:   "adystag",
-				Size:    int64Ptr(4404019), // 4.2M
-				ModTime: &recent,
-			},
+			Source:  "path",
+			ID:      "/usr/local/bin/rg",
+			Name:    "rg",
+			Path:    "/usr/local/bin/rg",
+			Mode:    0o755,
+			Owner:   "adystag",
+			Group:   "adystag",
+			Size:    int64Ptr(4404019), // 4.2M
+			ModTime: &recent,
 		},
 		{
-			Entry: model.Entry{
-				Source:        "path",
-				ID:            "/home/adystag/.local/bin/fd",
-				Name:          "fd",
-				Path:          "/home/adystag/.local/bin/fd",
-				Mode:          fs.ModeSymlink | 0o777,
-				Owner:         "adystag",
-				Group:         "adystag",
-				Size:          int64Ptr(38),
-				ModTime:       &recentSingleDay,
-				SymlinkTarget: "/opt/fd/bin/fd",
-			},
-			Exempt: true,
+			Source:        "path",
+			ID:            "/home/adystag/.local/bin/fd",
+			Name:          "fd",
+			Path:          "/home/adystag/.local/bin/fd",
+			Mode:          fs.ModeSymlink | 0o777,
+			Owner:         "adystag",
+			Group:         "adystag",
+			Size:          int64Ptr(38),
+			ModTime:       &recentSingleDay,
+			SymlinkTarget: "/opt/fd/bin/fd",
 		},
 		{
-			Entry: model.Entry{
-				Source:  "path",
-				ID:      "/usr/bin/sudo",
-				Name:    "sudo",
-				Path:    "/usr/bin/sudo",
-				Mode:    fs.ModeSetuid | 0o755,
-				Owner:   "root",
-				Group:   "root",
-				Size:    int64Ptr(1024),
-				ModTime: &old,
-			},
+			Source:  "path",
+			ID:      "/usr/bin/sudo",
+			Name:    "sudo",
+			Path:    "/usr/bin/sudo",
+			Mode:    fs.ModeSetuid | 0o755,
+			Owner:   "root",
+			Group:   "root",
+			Size:    int64Ptr(1024),
+			ModTime: &old,
 		},
 		{
-			Entry: model.Entry{
-				Source: "flatpak",
-				ID:     "user/org.mozilla.firefox/x86_64/stable",
-				Name:   "org.mozilla.firefox",
-				Size:   int64Ptr(248 * 1024 * 1024),
-				Metadata: map[string]string{
-					"installation": "user",
-					"branch":       "stable",
-				},
+			Source: "flatpak",
+			ID:     "user/org.mozilla.firefox/x86_64/stable",
+			Name:   "org.mozilla.firefox",
+			Size:   int64Ptr(248 * 1024 * 1024),
+			Metadata: map[string]string{
+				"installation": "user",
+				"branch":       "stable",
 			},
 		},
 	}
@@ -88,7 +79,7 @@ func TestFormatTableAlignmentModesSizesAndTimestamps(t *testing.T) {
 
 	wantLines := []string{
 		"-rwxr-xr-x  adystag adystag 4.2M Dec 11 10:15  [path]     /usr/local/bin/rg",
-		"lrwxrwxrwx  adystag adystag   38 Dec  9 14:22  [path]     /home/adystag/.local/bin/fd -> /opt/fd/bin/fd  [exempt]",
+		"lrwxrwxrwx  adystag adystag   38 Dec  9 14:22  [path]     /home/adystag/.local/bin/fd -> /opt/fd/bin/fd",
 		"-rwsr-xr-x  root    root    1.0K Jan  5  2025  [path]     /usr/bin/sudo",
 		"----------  -       -       248M -             [flatpak]  org.mozilla.firefox (user, stable)",
 	}
@@ -109,39 +100,31 @@ func TestWriteTableEmptyProducesNoOutput(t *testing.T) {
 	}
 }
 
-func TestWriteTableNonFilesystemAndExemptFlatpakEntries(t *testing.T) {
-	entries := []model.AuditEntry{
+func TestWriteTableNonFilesystemAndFlatpakEntries(t *testing.T) {
+	entries := []model.Entry{
 		{
-			Entry: model.Entry{
-				Source: "flatpak",
-				ID:     "system (extra)/org.gnome.Calculator/x86_64/stable",
-				Name:   "org.gnome.Calculator",
-				Metadata: map[string]string{
-					"installation": "system (extra)",
-					"branch":       "stable",
-				},
-			},
-			Exempt: true,
-		},
-		{
-			Entry: model.Entry{
-				Source: "flatpak",
-				ID:     "user/org.mozilla.firefox/x86_64/stable",
-				Name:   "org.mozilla.firefox",
-				Size:   int64Ptr(248 * 1024 * 1024),
-				Metadata: map[string]string{
-					"installation": "user",
-					"branch":       "stable",
-				},
+			Source: "flatpak",
+			ID:     "system (extra)/org.gnome.Calculator/x86_64/stable",
+			Name:   "org.gnome.Calculator",
+			Metadata: map[string]string{
+				"installation": "system (extra)",
+				"branch":       "stable",
 			},
 		},
 		{
-			Entry: model.Entry{
-				Source: "custom",
-				ID:     "custom-tool",
-				Name:   "custom-tool",
+			Source: "flatpak",
+			ID:     "user/org.mozilla.firefox/x86_64/stable",
+			Name:   "org.mozilla.firefox",
+			Size:   int64Ptr(248 * 1024 * 1024),
+			Metadata: map[string]string{
+				"installation": "user",
+				"branch":       "stable",
 			},
-			Exempt: true,
+		},
+		{
+			Source: "custom",
+			ID:     "custom-tool",
+			Name:   "custom-tool",
 		},
 	}
 
@@ -152,9 +135,9 @@ func TestWriteTableNonFilesystemAndExemptFlatpakEntries(t *testing.T) {
 
 	lines := strings.Split(strings.TrimSuffix(buf.String(), "\n"), "\n")
 	wantLines := []string{
-		"----------  - -    - -  [flatpak]  org.gnome.Calculator (system (extra), stable)  [exempt]",
+		"----------  - -    - -  [flatpak]  org.gnome.Calculator (system (extra), stable)",
 		"----------  - - 248M -  [flatpak]  org.mozilla.firefox (user, stable)",
-		"----------  - -    - -  [custom]   custom-tool  [exempt]",
+		"----------  - -    - -  [custom]   custom-tool",
 	}
 	if len(lines) != len(wantLines) {
 		t.Fatalf("got %d lines, want %d:\n%s", len(lines), len(wantLines), buf.String())

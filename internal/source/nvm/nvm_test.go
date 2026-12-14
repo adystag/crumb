@@ -11,7 +11,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/adystag/crumb/internal/filter"
 	"github.com/adystag/crumb/internal/model"
 	"github.com/adystag/crumb/internal/source"
 	"github.com/adystag/crumb/internal/source/nvm"
@@ -32,8 +31,8 @@ func TestResolveRootOrderAndUnavailable(t *testing.T) {
 		if src.Name() != "nvm" {
 			t.Fatalf("Name() = %q, want %q", src.Name(), "nvm")
 		}
-		if owned := src.OwnedPaths(); len(owned) != 0 {
-			t.Errorf("OwnedPaths() = %v, want empty when unavailable", owned)
+		if root, ok := src.RootDir(); ok || root != "" {
+			t.Errorf("RootDir() = (%q, %v), want (\"\", false) when unavailable", root, ok)
 		}
 
 		entries, err := src.Discover(t.Context())
@@ -58,8 +57,8 @@ func TestResolveRootOrderAndUnavailable(t *testing.T) {
 			NVMDir:  filepath.Join(t.TempDir(), "missing") + "///",
 			HomeDir: home,
 		})
-		if owned := src.OwnedPaths(); len(owned) != 0 {
-			t.Errorf("OwnedPaths() = %v, want empty", owned)
+		if root, ok := src.RootDir(); ok || root != "" {
+			t.Errorf("RootDir() = (%q, %v), want (\"\", false)", root, ok)
 		}
 		if _, err := src.Discover(t.Context()); !errors.Is(err, source.ErrUnavailable) {
 			t.Fatalf("Discover() err = %v, want source.ErrUnavailable", err)
@@ -87,8 +86,8 @@ func TestResolveRootOrderAndUnavailable(t *testing.T) {
 			XDGConfigHome: xdg,
 			HomeDir:       home,
 		})
-		if got := s1.OwnedPaths(); len(got) != 1 || got[0] != explicit {
-			t.Errorf("step 1 OwnedPaths() = %v, want [%s]", got, explicit)
+		if got, ok := s1.RootDir(); !ok || got != explicit {
+			t.Errorf("step 1 RootDir() = (%q, %v), want (%q, true)", got, ok, explicit)
 		}
 
 		// 2. XDG_CONFIG_HOME/nvm wins over ~/.config/nvm and ~/.nvm.
@@ -96,8 +95,8 @@ func TestResolveRootOrderAndUnavailable(t *testing.T) {
 			XDGConfigHome: xdg,
 			HomeDir:       home,
 		})
-		if got := s2.OwnedPaths(); len(got) != 1 || got[0] != xdgDir {
-			t.Errorf("step 2 OwnedPaths() = %v, want [%s]", got, xdgDir)
+		if got, ok := s2.RootDir(); !ok || got != xdgDir {
+			t.Errorf("step 2 RootDir() = (%q, %v), want (%q, true)", got, ok, xdgDir)
 		}
 
 		// 3. ~/.config/nvm wins when XDG_CONFIG_HOME is empty or lacks nvm/.
@@ -105,8 +104,8 @@ func TestResolveRootOrderAndUnavailable(t *testing.T) {
 			XDGConfigHome: t.TempDir(),
 			HomeDir:       home,
 		})
-		if got := s3.OwnedPaths(); len(got) != 1 || got[0] != dotConfigDir {
-			t.Errorf("step 3 OwnedPaths() = %v, want [%s]", got, dotConfigDir)
+		if got, ok := s3.RootDir(); !ok || got != dotConfigDir {
+			t.Errorf("step 3 RootDir() = (%q, %v), want (%q, true)", got, ok, dotConfigDir)
 		}
 
 		// 4. ~/.nvm used when ~/.config/nvm does not exist.
@@ -116,8 +115,8 @@ func TestResolveRootOrderAndUnavailable(t *testing.T) {
 		s4 := nvm.New(nvm.Options{
 			HomeDir: home,
 		})
-		if got := s4.OwnedPaths(); len(got) != 1 || got[0] != legacyDir {
-			t.Errorf("step 4 OwnedPaths() = %v, want [%s]", got, legacyDir)
+		if got, ok := s4.RootDir(); !ok || got != legacyDir {
+			t.Errorf("step 4 RootDir() = (%q, %v), want (%q, true)", got, ok, legacyDir)
 		}
 	})
 }
@@ -132,7 +131,7 @@ func writeExec(t *testing.T, path string, mode fs.FileMode) {
 	}
 }
 
-func TestDiscoverMultiVersionAndSkipLegacy(t *testing.T) {
+func TestDiscoverNodeVersionsAndSkipLegacyAndInvalid(t *testing.T) {
 	root := t.TempDir()
 	realNVM := filepath.Join(root, "real-nvm")
 	linkNVM := filepath.Join(root, "nvm-link")
@@ -143,33 +142,37 @@ func TestDiscoverMultiVersionAndSkipLegacy(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Modern Node v22.14.0 (bundled node + npm symlink + global tsc symlink)
-	v22Dir := filepath.Join(realNVM, "versions", "node", "v22.14.0")
+	versionsDir := filepath.Join(realNVM, "versions", "node")
+
+	// Modern Node v22.14.0 (bundled node + npm + global tsc; only 1 version Entry must be emitted).
+	v22Dir := filepath.Join(versionsDir, "v22.14.0")
 	v22Bin := filepath.Join(v22Dir, "bin")
 	writeExec(t, filepath.Join(v22Bin, "node"), 0o755)
-	npmTarget := filepath.Join(v22Dir, "lib", "node_modules", "npm", "bin", "npm-cli.js")
-	writeExec(t, npmTarget, 0o755)
-	if err := os.Symlink("../lib/node_modules/npm/bin/npm-cli.js", filepath.Join(v22Bin, "npm")); err != nil {
+	writeExec(t, filepath.Join(v22Bin, "npm"), 0o755)
+	writeExec(t, filepath.Join(v22Bin, "tsc"), 0o755)
+
+	// Inactive Node v20.11.1 where bin/node is a symlink to an executable regular file.
+	v20Dir := filepath.Join(versionsDir, "v20.11.1")
+	v20RealNode := filepath.Join(v20Dir, "libexec", "node-real")
+	writeExec(t, v20RealNode, 0o755)
+	if err := os.MkdirAll(filepath.Join(v20Dir, "bin"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	tscTarget := filepath.Join(v22Dir, "lib", "node_modules", "typescript", "bin", "tsc")
-	writeExec(t, tscTarget, 0o755)
-	if err := os.Symlink("../lib/node_modules/typescript/bin/tsc", filepath.Join(v22Bin, "tsc")); err != nil {
-		t.Fatal(err)
-	}
-	// Non-executable and dangling symlink inside v22/bin must be skipped.
-	writeExec(t, filepath.Join(v22Bin, "README"), 0o644)
-	if err := os.Symlink("../lib/node_modules/missing/cli.js", filepath.Join(v22Bin, "broken")); err != nil {
+	if err := os.Symlink("../libexec/node-real", filepath.Join(v20Dir, "bin", "node")); err != nil {
 		t.Fatal(err)
 	}
 
-	// Inactive Node v20.11.1
-	v20Dir := filepath.Join(realNVM, "versions", "node", "v20.11.1")
-	v20Bin := filepath.Join(v20Dir, "bin")
-	writeExec(t, filepath.Join(v20Bin, "node"), 0o755)
-	eslintTarget := filepath.Join(v20Dir, "lib", "node_modules", "eslint", "bin", "eslint.js")
-	writeExec(t, eslintTarget, 0o755)
-	if err := os.Symlink("../lib/node_modules/eslint/bin/eslint.js", filepath.Join(v20Bin, "eslint")); err != nil {
+	// Non-qualifying directories under versions/node:
+	// 1. Missing bin/node (empty bin/).
+	if err := os.MkdirAll(filepath.Join(versionsDir, "v18.0.0", "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// 2. Non-executable bin/node.
+	writeExec(t, filepath.Join(versionsDir, "v19.0.0", "bin", "node"), 0o644)
+	// 3. Regular file directly under versions/node.
+	writeExec(t, filepath.Join(versionsDir, "README"), 0o644)
+	// 4. Dangling symlink under versions/node.
+	if err := os.Symlink(filepath.Join(versionsDir, "missing"), filepath.Join(versionsDir, "broken")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -182,13 +185,10 @@ func TestDiscoverMultiVersionAndSkipLegacy(t *testing.T) {
 	writeExec(t, filepath.Join(realNVM, "v0.10.48", "bin", "node"), 0o755)
 	writeExec(t, filepath.Join(realNVM, "versions", "io.js", "v3.3.1", "bin", "iojs"), 0o755)
 
-	src := nvm.New(nvm.Options{
-		NVMDir:  linkNVM,
-		Workers: 2,
-	})
+	src := nvm.New(nvm.Options{NVMDir: linkNVM})
 
-	if owned := src.OwnedPaths(); len(owned) != 1 || owned[0] != realNVM {
-		t.Fatalf("OwnedPaths() = %v, want [%s]", owned, realNVM)
+	if gotRoot, ok := src.RootDir(); !ok || gotRoot != realNVM {
+		t.Fatalf("RootDir() = (%q, %v), want (%q, true)", gotRoot, ok, realNVM)
 	}
 
 	entries, err := src.Discover(t.Context())
@@ -204,37 +204,84 @@ func TestDiscoverMultiVersionAndSkipLegacy(t *testing.T) {
 	}
 	slices.Sort(gotIDs)
 
-	wantIDs := []string{
-		filepath.Join(v20Bin, "eslint"),
-		filepath.Join(v20Bin, "node"),
-		filepath.Join(v22Bin, "node"),
-		filepath.Join(v22Bin, "npm"),
-		filepath.Join(v22Bin, "tsc"),
-	}
+	wantIDs := []string{v20Dir, v22Dir}
 	slices.Sort(wantIDs)
 
 	if !slices.Equal(gotIDs, wantIDs) {
 		t.Fatalf("got IDs = %v, want %v", gotIDs, wantIDs)
 	}
 
-	tsc := byID[filepath.Join(v22Bin, "tsc")]
-	if tsc.Source != "nvm" || tsc.Name != "tsc" || tsc.Path != tsc.ID {
-		t.Errorf("unexpected tsc identity: %+v", tsc)
+	v22 := byID[v22Dir]
+	if v22.Source != "nvm" || v22.Name != "v22.14.0" || v22.Path != v22Dir || v22.ID != v22Dir {
+		t.Errorf("unexpected v22 identity: %+v", v22)
 	}
-	if tsc.Metadata["node_version"] != "v22.14.0" {
-		t.Errorf("tsc node_version = %q, want %q", tsc.Metadata["node_version"], "v22.14.0")
+	if v22.Metadata["node_version"] != "v22.14.0" {
+		t.Errorf("v22 node_version = %q, want %q", v22.Metadata["node_version"], "v22.14.0")
 	}
-	if tsc.Mode&fs.ModeSymlink == 0 || tsc.SymlinkTarget != "../lib/node_modules/typescript/bin/tsc" {
-		t.Errorf("tsc lstat/readlink = (mode=%v, target=%q), want symlink to ../lib/node_modules/typescript/bin/tsc", tsc.Mode, tsc.SymlinkTarget)
+	if !v22.Mode.IsDir() || v22.Size == nil || v22.ModTime == nil || v22.Owner == "" || v22.Group == "" {
+		t.Errorf("v22 missing lstat directory enrichment: %+v", v22)
 	}
 
-	eslint := byID[filepath.Join(v20Bin, "eslint")]
-	if eslint.Metadata["node_version"] != "v20.11.1" {
-		t.Errorf("eslint node_version = %q, want %q", eslint.Metadata["node_version"], "v20.11.1")
+	v20 := byID[v20Dir]
+	if v20.Name != "v20.11.1" || v20.Metadata["node_version"] != "v20.11.1" {
+		t.Errorf("unexpected v20 entry: %+v", v20)
 	}
 }
 
-func TestDiscoverIgnoredDirsPermissionsEmptyAndCancel(t *testing.T) {
+func TestDiscoverDeduplicatesSymlinkAliasesPreferringRealDirs(t *testing.T) {
+	root := t.TempDir()
+	nvmDir := filepath.Join(root, "nvm")
+	versionsDir := filepath.Join(nvmDir, "versions", "node")
+
+	// Real dir v22.14.0 AND symlink "lts" (alphabetically earlier!) pointing to v22.14.0.
+	v22Dir := filepath.Join(versionsDir, "v22.14.0")
+	writeExec(t, filepath.Join(v22Dir, "bin", "node"), 0o755)
+	if err := os.Symlink(v22Dir, filepath.Join(versionsDir, "lts")); err != nil {
+		t.Fatal(err)
+	}
+
+	// External Node install referenced ONLY via two symlinks ("alias-a" and "alias-b"):
+	// first symlink alphabetically ("alias-a") should be kept.
+	extDir := filepath.Join(root, "opt-node")
+	writeExec(t, filepath.Join(extDir, "bin", "node"), 0o755)
+	aliasA := filepath.Join(versionsDir, "alias-a")
+	aliasB := filepath.Join(versionsDir, "alias-b")
+	if err := os.Symlink(extDir, aliasA); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(extDir, aliasB); err != nil {
+		t.Fatal(err)
+	}
+
+	src := nvm.New(nvm.Options{NVMDir: nvmDir})
+	entries, err := src.Discover(t.Context())
+	if err != nil {
+		t.Fatalf("Discover() error = %v", err)
+	}
+
+	byID := make(map[string]model.Entry, len(entries))
+	var gotIDs []string
+	for _, e := range entries {
+		byID[e.ID] = e
+		gotIDs = append(gotIDs, e.ID)
+	}
+	slices.Sort(gotIDs)
+
+	wantIDs := []string{aliasA, v22Dir}
+	slices.Sort(wantIDs)
+	if !slices.Equal(gotIDs, wantIDs) {
+		t.Fatalf("got IDs = %v, want %v", gotIDs, wantIDs)
+	}
+
+	if got := byID[v22Dir]; got.Name != "v22.14.0" || !got.Mode.IsDir() {
+		t.Errorf("real dir entry = %+v, want real dir v22.14.0", got)
+	}
+	if got := byID[aliasA]; got.Name != "alias-a" || got.Mode&fs.ModeSymlink == 0 || got.SymlinkTarget != extDir {
+		t.Errorf("symlink fallback entry = %+v, want symlink alias-a -> %s", got, extDir)
+	}
+}
+
+func TestDiscoverPermissionsEmptyAndCancel(t *testing.T) {
 	t.Run("existing nvm root without versions/node returns empty nil error", func(t *testing.T) {
 		nvmDir := t.TempDir()
 		src := nvm.New(nvm.Options{NVMDir: nvmDir})
@@ -247,46 +294,25 @@ func TestDiscoverIgnoredDirsPermissionsEmptyAndCancel(t *testing.T) {
 		}
 	})
 
-	t.Run("ignored version dirs skipped before opening and EACCES warns non-fatally", func(t *testing.T) {
+	t.Run("EACCES on version bin warns non-fatally and continues", func(t *testing.T) {
 		nvmDir := t.TempDir()
-		ignVer := filepath.Join(nvmDir, "versions", "node", "v18.0.0")
-		mixedVer := filepath.Join(nvmDir, "versions", "node", "v20.0.0")
 		lockedVer := filepath.Join(nvmDir, "versions", "node", "v21.0.0")
 		okVer := filepath.Join(nvmDir, "versions", "node", "v22.0.0")
 
-		writeExec(t, filepath.Join(ignVer, "bin", "node"), 0o755)
-		writeExec(t, filepath.Join(mixedVer, "bin", "node"), 0o755)
-		writeExec(t, filepath.Join(mixedVer, "bin", "tsc"), 0o755)
 		writeExec(t, filepath.Join(lockedVer, "bin", "node"), 0o755)
 		writeExec(t, filepath.Join(okVer, "bin", "node"), 0o755)
 
 		if os.Geteuid() != 0 {
-			if err := os.Chmod(ignVer, 0o000); err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = os.Chmod(ignVer, 0o755) })
-
 			if err := os.Chmod(filepath.Join(lockedVer, "bin"), 0o000); err != nil {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { _ = os.Chmod(filepath.Join(lockedVer, "bin"), 0o755) })
 		}
 
-		rules, err := filter.New(filter.Options{
-			ConfigIgnoredPaths: []string{ignVer, mixedVer},
-			ConfigExemptPaths:  []string{filepath.Join(mixedVer, "bin", "tsc")},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-
 		var mu sync.Mutex
 		var warnings []string
 		src := nvm.New(nvm.Options{
-			NVMDir:     nvmDir,
-			Workers:    3,
-			IgnoreDir:  rules.ShouldSkipDir,
-			IgnorePath: rules.IsIgnored,
+			NVMDir: nvmDir,
 			Warn: func(msg string) {
 				mu.Lock()
 				warnings = append(warnings, msg)
@@ -304,22 +330,15 @@ func TestDiscoverIgnoredDirsPermissionsEmptyAndCancel(t *testing.T) {
 			gotIDs = append(gotIDs, e.ID)
 		}
 		slices.Sort(gotIDs)
-		wantIDs := []string{
-			filepath.Join(mixedVer, "bin", "tsc"),
-			filepath.Join(okVer, "bin", "node"),
-		}
-		slices.Sort(wantIDs)
-		if !slices.Equal(gotIDs, wantIDs) {
-			t.Errorf("got IDs = %v, want %v", gotIDs, wantIDs)
-		}
 
 		if os.Geteuid() != 0 {
-			joined := strings.Join(warnings, "\n")
-			if strings.Contains(joined, ignVer) {
-				t.Errorf("warnings must not include ignored dir %q: %v", ignVer, warnings)
+			wantIDs := []string{okVer}
+			if !slices.Equal(gotIDs, wantIDs) {
+				t.Errorf("got IDs = %v, want %v", gotIDs, wantIDs)
 			}
-			if !strings.Contains(joined, filepath.Join(lockedVer, "bin")) {
-				t.Errorf("warnings = %v, want warning for unreadable %q", warnings, filepath.Join(lockedVer, "bin"))
+			joined := strings.Join(warnings, "\n")
+			if !strings.Contains(joined, filepath.Join(lockedVer, "bin", "node")) {
+				t.Errorf("warnings = %v, want warning for unreadable %q", warnings, filepath.Join(lockedVer, "bin", "node"))
 			}
 		}
 	})
@@ -331,7 +350,7 @@ func TestDiscoverIgnoredDirsPermissionsEmptyAndCancel(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
 
-		src := nvm.New(nvm.Options{NVMDir: nvmDir, Workers: 2})
+		src := nvm.New(nvm.Options{NVMDir: nvmDir})
 		if _, err := src.Discover(ctx); !errors.Is(err, context.Canceled) {
 			t.Errorf("Discover(canceled) err = %v, want context.Canceled", err)
 		}

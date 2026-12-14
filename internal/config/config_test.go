@@ -202,7 +202,6 @@ func TestLoadConfig(t *testing.T) {
 			// worker count
 			"concurrency": 8,
 			"exempt_paths": ["~/.local/bin",],
-			"ignored_paths": ["/usr/sbin"],
 			"exempt_sources": ["flatpak"],
 			"sources": {
 				"path": { "enabled": true },
@@ -231,9 +230,6 @@ func TestLoadConfig(t *testing.T) {
 		}
 		if !slices.Equal(cfg.ExemptPaths, []string{"~/.local/bin"}) {
 			t.Errorf("ExemptPaths = %v, want [~/.local/bin]", cfg.ExemptPaths)
-		}
-		if !slices.Equal(cfg.IgnoredPaths, []string{"/usr/sbin"}) {
-			t.Errorf("IgnoredPaths = %v, want [/usr/sbin]", cfg.IgnoredPaths)
 		}
 		if !slices.Equal(cfg.ExemptSources, []string{"flatpak"}) {
 			t.Errorf("ExemptSources = %v, want [flatpak]", cfg.ExemptSources)
@@ -302,7 +298,7 @@ func TestLoadConfig(t *testing.T) {
 			{name: "concurrency zero", body: `{"concurrency": 0}`},
 			{name: "concurrency negative", body: `{"concurrency": -2}`},
 			{name: "relative exempt path", body: `{"exempt_paths": ["./bin"]}`},
-			{name: "relative ignored path", body: `{"ignored_paths": ["usr/bin"]}`},
+			{name: "removed ignored_paths field", body: `{"ignored_paths": ["/usr/sbin"]}`},
 			{name: "empty path rule", body: `{"exempt_paths": [""]}`},
 			{name: "unknown exempt source", body: `{"exempt_sources": ["bogus"]}`},
 			{name: "plugin empty name", body: `{"plugins": [{"name": "", "command": ["/bin/true"]}]}`},

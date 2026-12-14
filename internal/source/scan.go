@@ -18,7 +18,6 @@ import (
 // DirScanOptions configures sequential executable scanning within a single directory.
 type DirScanOptions struct {
 	SourceName string
-	IgnorePath func(canonicalPath string) bool
 	Enricher   *Enricher
 	Warn       func(msg string)
 	Metadata   func(entryName string) map[string]string
@@ -133,9 +132,6 @@ func ScanExecDir(ctx context.Context, dir string, opts DirScanOptions) ([]model.
 
 		name := de.Name()
 		fullPath := filepath.Join(dir, name)
-		if opts.IgnorePath != nil && opts.IgnorePath(fullPath) {
-			continue
-		}
 
 		statInfo, err := os.Stat(fullPath)
 		if err != nil {

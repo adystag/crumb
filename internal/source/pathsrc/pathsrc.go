@@ -21,8 +21,6 @@ type Options struct {
 	PathEnv    string
 	Workers    int
 	OwnedPaths []string
-	IgnoreDir  func(dirPath string) bool
-	IgnorePath func(canonicalPath string) bool
 	Enricher   *source.Enricher
 	Warn       func(msg string)
 	Verbose    func(msg string)
@@ -85,7 +83,6 @@ func (s *Source) Discover(ctx context.Context) ([]model.Entry, error) {
 
 	scanOpts := source.DirScanOptions{
 		SourceName: sourceName,
-		IgnorePath: s.opts.IgnorePath,
 		Enricher:   enricher,
 		Warn:       s.opts.Warn,
 	}
@@ -111,7 +108,7 @@ func (s *Source) prepareDirs(ctx context.Context) []string {
 			continue
 		}
 		cleanSeg := filepath.Clean(seg)
-		if s.isIgnoredOrOwned(cleanSeg) {
+		if s.isOwned(cleanSeg) {
 			continue
 		}
 
@@ -123,7 +120,7 @@ func (s *Source) prepareDirs(ctx context.Context) []string {
 			continue
 		}
 		canonDir := filepath.Clean(resolved)
-		if s.isIgnoredOrOwned(canonDir) {
+		if s.isOwned(canonDir) {
 			continue
 		}
 
@@ -148,18 +145,11 @@ func (s *Source) prepareDirs(ctx context.Context) []string {
 	return dirs
 }
 
-func (s *Source) isIgnoredOrOwned(dir string) bool {
+func (s *Source) isOwned(dir string) bool {
 	for _, owned := range s.ownedPaths {
 		if source.HasSegmentPrefix(dir, owned) {
 			return true
 		}
-	}
-	ignoreDir := s.opts.IgnoreDir
-	if ignoreDir == nil {
-		ignoreDir = s.opts.IgnorePath
-	}
-	if ignoreDir != nil && ignoreDir(dir) {
-		return true
 	}
 	return false
 }

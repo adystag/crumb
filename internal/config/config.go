@@ -31,6 +31,12 @@ func IsBuiltinSource(name string) bool {
 	return slices.Contains(builtinSources, name)
 }
 
+// IsSpecializedBuiltinSource reports whether name is a specialized built-in Source
+// that is reported live rather than snapshotted in the Baseline.
+func IsSpecializedBuiltinSource(name string) bool {
+	return name == "nvm" || name == "flatpak"
+}
+
 // SourceConfig configures a built-in Source toggle.
 type SourceConfig struct {
 	Enabled *bool `json:"enabled"`
@@ -48,7 +54,6 @@ type PluginConfig struct {
 type Config struct {
 	Concurrency   *int                    `json:"concurrency"`
 	ExemptPaths   []string                `json:"exempt_paths"`
-	IgnoredPaths  []string                `json:"ignored_paths"`
 	ExemptSources []string                `json:"exempt_sources"`
 	Sources       map[string]SourceConfig `json:"sources"`
 	Plugins       []PluginConfig          `json:"plugins"`
@@ -189,11 +194,6 @@ func validateAndNormalize(cfg *Config, homeDir string) error {
 
 	for _, p := range cfg.ExemptPaths {
 		if err := validateConfigPath(p, "exempt_paths", homeDir); err != nil {
-			return err
-		}
-	}
-	for _, p := range cfg.IgnoredPaths {
-		if err := validateConfigPath(p, "ignored_paths", homeDir); err != nil {
 			return err
 		}
 	}

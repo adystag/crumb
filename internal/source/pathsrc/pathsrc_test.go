@@ -11,7 +11,6 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/adystag/crumb/internal/filter"
 	"github.com/adystag/crumb/internal/model"
 	"github.com/adystag/crumb/internal/source/pathsrc"
 )
@@ -265,57 +264,5 @@ func TestDiscoverConcurrentManyDirsAndCancellation(t *testing.T) {
 	_, err = src.Discover(ctx)
 	if err == nil {
 		t.Errorf("Discover(canceled) error = nil, want context.Canceled")
-	}
-}
-
-func TestDiscoverSkipsIgnoredDirsAndFilesDuringScan(t *testing.T) {
-	root := t.TempDir()
-	ignoredDir := filepath.Join(root, "ignored")
-	mixedDir := filepath.Join(root, "mixed")
-	for _, d := range []string{ignoredDir, mixedDir} {
-		if err := os.MkdirAll(d, 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	writeExec(t, filepath.Join(ignoredDir, "hidden"), 0o755)
-	writeExec(t, filepath.Join(mixedDir, "skipme"), 0o755)
-	writeExec(t, filepath.Join(mixedDir, "keepme"), 0o755)
-
-	if os.Geteuid() != 0 {
-		// Make ignoredDir unreadable; because it is ignored, pathsrc must not even open it or warn.
-		if err := os.Chmod(ignoredDir, 0o000); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = os.Chmod(ignoredDir, 0o755) })
-	}
-
-	rules, err := filter.New(filter.Options{
-		ConfigIgnoredPaths: []string{ignoredDir, mixedDir},
-		ConfigExemptPaths:  []string{filepath.Join(mixedDir, "keepme")},
-	})
-	if err != nil {
-		t.Fatalf("filter.New() error: %v", err)
-	}
-
-	var warnings []string
-	src := pathsrc.New(pathsrc.Options{
-		PathEnv:    ignoredDir + ":" + mixedDir,
-		Workers:    2,
-		IgnoreDir:  rules.ShouldSkipDir,
-		IgnorePath: rules.IsIgnored,
-		Warn: func(msg string) {
-			warnings = append(warnings, msg)
-		},
-	})
-
-	entries, err := src.Discover(t.Context())
-	if err != nil {
-		t.Fatalf("Discover() error: %v", err)
-	}
-	if len(warnings) != 0 {
-		t.Errorf("warnings = %v, want none for skipped ignored dir", warnings)
-	}
-	if len(entries) != 1 || entries[0].Name != "keepme" {
-		t.Fatalf("entries = %+v, want only keepme", entries)
 	}
 }

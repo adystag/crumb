@@ -1,4 +1,4 @@
-// Package model defines Crumb's canonical Entry and AuditEntry types.
+// Package model defines Crumb's canonical Entry and SourceInfo types.
 package model
 
 import (
@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// Entry represents a single installed executable or application discovered by a Source.
+// Entry represents a single installed executable, application, or runtime discovered by a Source.
 type Entry struct {
 	Source        string            `json:"source"`
 	ID            string            `json:"id"`
@@ -21,12 +21,6 @@ type Entry struct {
 	ModTime       *time.Time        `json:"mod_time,omitempty"`
 	SymlinkTarget string            `json:"symlink_target,omitempty"`
 	Metadata      map[string]string `json:"metadata,omitempty"`
-}
-
-// AuditEntry wraps a discovered Entry with audit evaluation state.
-type AuditEntry struct {
-	Entry
-	Exempt bool `json:"exempt"`
 }
 
 // SourceInfo describes a configured built-in or plugin Source.
@@ -42,16 +36,6 @@ type SourceInfo struct {
 // SortEntries sorts entries canonically by (Source, ID).
 func SortEntries(entries []Entry) {
 	slices.SortFunc(entries, func(a, b Entry) int {
-		if c := cmp.Compare(a.Source, b.Source); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.ID, b.ID)
-	})
-}
-
-// SortAuditEntries sorts audit entries canonically by (Source, ID).
-func SortAuditEntries(entries []AuditEntry) {
-	slices.SortFunc(entries, func(a, b AuditEntry) int {
 		if c := cmp.Compare(a.Source, b.Source); c != 0 {
 			return c
 		}

@@ -954,8 +954,8 @@ func TestRunJSONOutputEmptyAndPopulated(t *testing.T) {
 		if e["source"] != "path" || e["name"] != "linkbin" || e["path"] != linkBin || e["symlink_target"] != realBin {
 			t.Errorf("unexpected JSON entry: %#v", e)
 		}
-		if e["exempt"] != false {
-			t.Errorf("exempt = %#v, want false", e["exempt"])
+		if _, hasExempt := e["exempt"]; hasExempt {
+			t.Errorf("exempt key unexpectedly present in JSON: %#v", e)
 		}
 		if mode, _ := e["mode"].(string); !strings.HasPrefix(mode, "l") {
 			t.Errorf("mode = %#v, want symlink mode starting with 'l'", e["mode"])
@@ -1156,25 +1156,21 @@ func TestRunConfigResolutionAndValidation(t *testing.T) {
 	})
 }
 
-func TestRunInitAndAuditWithExemptAndIgnoredPathsAndSources(t *testing.T) {
+func TestRunInitAndAuditWithExemptPathsAndSources(t *testing.T) {
 	isolateHostEnv(t)
 
 	root := t.TempDir()
 	exemptDir := filepath.Join(root, "exempt")
-	ignoredDir := filepath.Join(root, "ignored")
 	normalDir := filepath.Join(root, "normal")
-	cliIgnDir := filepath.Join(root, "cli_ignored")
-	for _, d := range []string{exemptDir, ignoredDir, normalDir, cliIgnDir} {
+	for _, d := range []string{exemptDir, normalDir} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
 
 	exemptBin := filepath.Join(exemptDir, "fd")
-	ignoredBin := filepath.Join(ignoredDir, "noise")
 	normalBin := filepath.Join(normalDir, "ls")
-	cliIgnBin := filepath.Join(cliIgnDir, "skipinit")
-	for _, p := range []string{exemptBin, ignoredBin, normalBin, cliIgnBin} {
+	for _, p := range []string{exemptBin, normalBin} {
 		if err := os.WriteFile(p, []byte("#!/bin/sh\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -1183,7 +1179,6 @@ func TestRunInitAndAuditWithExemptAndIgnoredPathsAndSources(t *testing.T) {
 	cfgPath := filepath.Join(root, "config.jsonc")
 	cfgBody := `{
 		"exempt_paths": ["` + exemptDir + `"],
-		"ignored_paths": ["` + ignoredDir + `"],
 		"exempt_sources": ["flatpak"]
 	}`
 	if err := os.WriteFile(cfgPath, []byte(cfgBody), 0o600); err != nil {
@@ -1191,15 +1186,14 @@ func TestRunInitAndAuditWithExemptAndIgnoredPathsAndSources(t *testing.T) {
 	}
 
 	baselinePath := filepath.Join(root, "baseline.json")
-	pathEnv := strings.Join([]string{exemptDir, ignoredDir, normalDir, cliIgnDir}, ":")
+	pathEnv := strings.Join([]string{exemptDir, normalDir}, ":")
 
-	// 1. crumb init records exemptBin and normalBin, skips ignoredDir and --ignore-path cliIgnDir.
+	// 1. crumb init records both exemptBin and normalBin.
 	var stdout, stderr bytes.Buffer
 	code := cli.Run(t.Context(), []string{
 		"init",
 		"--config", cfgPath,
 		"--baseline", baselinePath,
-		"--ignore-path", cliIgnDir,
 	}, cli.Options{
 		Stdout:     &stdout,
 		Stderr:     &stderr,
@@ -1221,14 +1215,11 @@ func TestRunInitAndAuditWithExemptAndIgnoredPathsAndSources(t *testing.T) {
 	if !b.Contains("path", normalBin) {
 		t.Errorf("baseline must record normal entry %q", normalBin)
 	}
-	if b.Contains("path", ignoredBin) || b.Contains("path", cliIgnBin) {
-		t.Errorf("baseline must NOT record Ignored Path entries (%q, %q)", ignoredBin, cliIgnBin)
-	}
 
-	// 2. Audit immediately after init lists Exempt Path entry with [exempt] in ls -l and exempt:true in --json.
+	// 2. Audit immediately after init lists Exempt Path entry without [exempt] marker.
 	stdout.Reset()
 	stderr.Reset()
-	code = cli.Run(t.Context(), []string{"--config", cfgPath, "--baseline", baselinePath, "--ignore-path", cliIgnDir}, cli.Options{
+	code = cli.Run(t.Context(), []string{"--config", cfgPath, "--baseline", baselinePath}, cli.Options{
 		Stdout:     &stdout,
 		Stderr:     &stderr,
 		PathEnv:    pathEnv,
@@ -1238,17 +1229,17 @@ func TestRunInitAndAuditWithExemptAndIgnoredPathsAndSources(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("audit exit = %d, want 0 (stderr=%q)", code, stderr.String())
 	}
-	if !strings.Contains(stdout.String(), exemptBin) || !strings.Contains(stdout.String(), "[exempt]") {
-		t.Errorf("table stdout = %q, want %q with [exempt] marker", stdout.String(), exemptBin)
+	if !strings.Contains(stdout.String(), exemptBin) || strings.Contains(stdout.String(), "[exempt]") {
+		t.Errorf("table stdout = %q, want %q without [exempt] marker", stdout.String(), exemptBin)
 	}
-	if strings.Contains(stdout.String(), normalBin) || strings.Contains(stdout.String(), ignoredBin) || strings.Contains(stdout.String(), cliIgnBin) {
-		t.Errorf("table stdout should suppress normalBin and ignored entries, got:\n%s", stdout.String())
+	if strings.Contains(stdout.String(), normalBin) {
+		t.Errorf("table stdout should suppress normalBin, got:\n%s", stdout.String())
 	}
 
-	// --json shows "exempt": true.
+	// --json omits any "exempt" field.
 	stdout.Reset()
 	stderr.Reset()
-	code = cli.Run(t.Context(), []string{"--config", cfgPath, "--baseline", baselinePath, "--ignore-path", cliIgnDir, "--json"}, cli.Options{
+	code = cli.Run(t.Context(), []string{"--config", cfgPath, "--baseline", baselinePath, "--json"}, cli.Options{
 		Stdout:     &stdout,
 		Stderr:     &stderr,
 		PathEnv:    pathEnv,
@@ -1262,20 +1253,20 @@ func TestRunInitAndAuditWithExemptAndIgnoredPathsAndSources(t *testing.T) {
 	if err := json.Unmarshal(stdout.Bytes(), &jsonEntries); err != nil {
 		t.Fatalf("unmarshal json: %v\n%s", err, stdout.String())
 	}
-	if len(jsonEntries) != 1 || jsonEntries[0]["path"] != exemptBin || jsonEntries[0]["exempt"] != true {
-		t.Errorf("jsonEntries = %+v, want single exempt entry %q", jsonEntries, exemptBin)
+	if len(jsonEntries) != 1 || jsonEntries[0]["path"] != exemptBin {
+		t.Errorf("jsonEntries = %+v, want single entry %q", jsonEntries, exemptBin)
+	}
+	if _, hasExempt := jsonEntries[0]["exempt"]; hasExempt {
+		t.Errorf("json entry must not include exempt field: %+v", jsonEntries[0])
 	}
 
-	// 3. CLI --ignore-path overrides config exempt_paths on the exact same path,
-	//    and relative --exempt-path resolves against cwd.
+	// 3. Relative --exempt-path resolves against cwd and unions with config exempt_paths.
 	t.Chdir(root)
 	stdout.Reset()
 	stderr.Reset()
 	code = cli.Run(t.Context(), []string{
 		"--config", cfgPath,
 		"--baseline", baselinePath,
-		"--ignore-path", cliIgnDir,
-		"--ignore-path", exemptDir,
 		"--exempt-path", "normal",
 		"--plain",
 	}, cli.Options{
@@ -1286,28 +1277,30 @@ func TestRunInitAndAuditWithExemptAndIgnoredPathsAndSources(t *testing.T) {
 		GOMAXPROCS: 2,
 	})
 	if code != 0 {
-		t.Fatalf("audit with CLI overrides exit = %d, want 0 (stderr=%q)", code, stderr.String())
+		t.Fatalf("audit with CLI --exempt-path exit = %d, want 0 (stderr=%q)", code, stderr.String())
 	}
-	if strings.TrimSpace(stdout.String()) != normalBin {
-		t.Errorf("stdout = %q, want only %q", stdout.String(), normalBin)
+	wantPlain := exemptBin + "\n" + normalBin + "\n"
+	if stdout.String() != wantPlain {
+		t.Errorf("stdout = %q, want %q", stdout.String(), wantPlain)
 	}
 
-	// 4. Same-layer CLI conflict fails fast with exit 1.
-	stdout.Reset()
-	stderr.Reset()
-	code = cli.Run(t.Context(), []string{
-		"--config", cfgPath,
-		"--exempt-path", normalDir,
-		"--ignore-path", normalDir,
-	}, cli.Options{
-		Stdout:     &stdout,
-		Stderr:     &stderr,
-		PathEnv:    pathEnv,
-		SoftNofile: 1024,
-		GOMAXPROCS: 2,
-	})
-	if code != 1 || stdout.Len() != 0 || stderr.Len() == 0 {
-		t.Errorf("CLI conflict got code=%d stdout=%q stderr=%q, want exit 1", code, stdout.String(), stderr.String())
+	// 4. Removed --ignore-path flag is rejected on audit and init.
+	for _, args := range [][]string{
+		{"--ignore-path", normalDir},
+		{"init", "--ignore-path", normalDir},
+	} {
+		stdout.Reset()
+		stderr.Reset()
+		code = cli.Run(t.Context(), args, cli.Options{
+			Stdout:     &stdout,
+			Stderr:     &stderr,
+			PathEnv:    pathEnv,
+			SoftNofile: 1024,
+			GOMAXPROCS: 2,
+		})
+		if code != 1 || stdout.Len() != 0 || stderr.Len() == 0 {
+			t.Errorf("args %v: got code=%d stdout=%q stderr=%q, want exit 1", args, code, stdout.String(), stderr.String())
+		}
 	}
 }
 
@@ -1378,25 +1371,22 @@ func TestRunSourceFlagFilteringAndValidation(t *testing.T) {
 	})
 }
 
-func TestRunExemptSourcesOverriddenByIgnoredPaths(t *testing.T) {
+func TestRunExemptSourcesAndRejectedSubcommandFlags(t *testing.T) {
 	isolateHostEnv(t)
 
 	root := t.TempDir()
-	nvmKeep := filepath.Join(root, ".nvm", "v22", "bin", "node")
-	nvmSkip := filepath.Join(root, ".nvm", "v20", "bin", "node")
+	pathEntry := filepath.Join(root, "bin", "ls")
 	cfgPath := filepath.Join(root, "config.jsonc")
 	cfgBody := `{
-		"exempt_sources": ["nvm"],
-		"ignored_paths": ["` + filepath.Dir(nvmSkip) + `"]
+		"exempt_sources": ["path"]
 	}`
 	if err := os.WriteFile(cfgPath, []byte(cfgBody), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
 	baselinePath := filepath.Join(root, "baseline.json")
-	b := baseline.New(time.Now(), "0.1.0", []string{"nvm"}, []model.Entry{
-		{Source: "nvm", ID: nvmKeep, Name: "node", Path: nvmKeep},
-		{Source: "nvm", ID: nvmSkip, Name: "node", Path: nvmSkip},
+	b := baseline.New(time.Now(), "0.1.0", []string{"path"}, []model.Entry{
+		{Source: "path", ID: pathEntry, Name: "ls", Path: pathEntry},
 	})
 	if err := baseline.Save(t.Context(), baselinePath, b); err != nil {
 		t.Fatal(err)
@@ -1410,10 +1400,9 @@ func TestRunExemptSourcesOverriddenByIgnoredPaths(t *testing.T) {
 		GOMAXPROCS: 2,
 		Sources: []source.Source{
 			stubSource{
-				name: "nvm",
+				name: "path",
 				entries: []model.Entry{
-					{Source: "nvm", ID: nvmKeep, Name: "node", Path: nvmKeep},
-					{Source: "nvm", ID: nvmSkip, Name: "node", Path: nvmSkip},
+					{Source: "path", ID: pathEntry, Name: "ls", Path: pathEntry},
 				},
 			},
 		},
@@ -1421,14 +1410,11 @@ func TestRunExemptSourcesOverriddenByIgnoredPaths(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("exit = %d, want 0 (stderr=%q)", code, stderr.String())
 	}
-	if !strings.Contains(stdout.String(), nvmKeep) || !strings.Contains(stdout.String(), "[exempt]") {
-		t.Errorf("stdout = %q, want %q with [exempt]", stdout.String(), nvmKeep)
-	}
-	if strings.Contains(stdout.String(), nvmSkip) {
-		t.Errorf("stdout = %q, must not contain ignored %q", stdout.String(), nvmSkip)
+	if !strings.Contains(stdout.String(), pathEntry) || strings.Contains(stdout.String(), "[exempt]") {
+		t.Errorf("stdout = %q, want %q without [exempt]", stdout.String(), pathEntry)
 	}
 
-	// Verify --exempt-path is rejected on init and --ignore-path is rejected on status.
+	// Verify --exempt-path is rejected on init and removed --ignore-path is rejected on status.
 	for _, args := range [][]string{
 		{"--exempt-path", root, "init"},
 		{"init", "--exempt-path", root},
@@ -1442,7 +1428,7 @@ func TestRunExemptSourcesOverriddenByIgnoredPaths(t *testing.T) {
 	}
 }
 
-func TestRunNVMSourceIntegrationOwnershipAndToggle(t *testing.T) {
+func TestRunNVMSourceIntegrationVersionsActivePathAndToggle(t *testing.T) {
 	isolateHostEnv(t)
 
 	root := t.TempDir()
@@ -1482,8 +1468,7 @@ func TestRunNVMSourceIntegrationOwnershipAndToggle(t *testing.T) {
 	t.Setenv("NVM_DIR", nvmDir)
 	baselinePath := filepath.Join(root, "baseline.json")
 
-	// 1. crumb init with active v22.14.0 on $PATH records both active and inactive under nvm,
-	//    and does NOT duplicate v22.14.0 binaries under path.
+	// 1. crumb init skips specialized nvm source and snapshots only path (including active v22Bin and usrBin).
 	var stdout, stderr bytes.Buffer
 	code := cli.Run(t.Context(), []string{"init", "--baseline", baselinePath}, cli.Options{
 		Stdout:     &stdout,
@@ -1500,37 +1485,51 @@ func TestRunNVMSourceIntegrationOwnershipAndToggle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("baseline.Load() error: %v", err)
 	}
-	for _, wantNVM := range []string{
-		filepath.Join(v22Bin, "node"),
-		filepath.Join(v22Bin, "tsc"),
-		filepath.Join(v20Bin, "node"),
-	} {
-		if !b.Contains("nvm", wantNVM) {
-			t.Errorf("baseline missing nvm entry %q", wantNVM)
-		}
-		if b.Contains("path", wantNVM) {
-			t.Errorf("baseline duplicated nvm entry %q under path", wantNVM)
-		}
+	if strings.Join(b.Sources, ",") != "path" {
+		t.Errorf("baseline sources = %v, want [path] (nvm is never snapshotted)", b.Sources)
+	}
+	if b.Contains("nvm", v22Dir) || b.Contains("nvm", v20Dir) {
+		t.Errorf("baseline must not contain nvm entries")
 	}
 	if !b.Contains("path", filepath.Join(usrBin, "rg")) {
 		t.Errorf("baseline missing path entry rg")
 	}
 
-	// 2. Simulate `nvm use v20.11.1` by changing $PATH: zero drift!
+	// 2. Audit while v22.14.0 is active lists both [nvm] versions AND active v22Bin binaries under [path]
+	//    (via default $NVM_DIR Exempt Path), while suppressing baselined usrBin/rg and emitting no [exempt].
 	stdout.Reset()
 	stderr.Reset()
 	code = cli.Run(t.Context(), []string{"--baseline", baselinePath}, cli.Options{
 		Stdout:     &stdout,
 		Stderr:     &stderr,
-		PathEnv:    v20Bin + ":" + usrBin,
+		PathEnv:    v22Bin + ":" + usrBin,
 		SoftNofile: 1024,
 		GOMAXPROCS: 2,
 	})
-	if code != 0 || stdout.Len() != 0 {
-		t.Fatalf("after nvm use: code=%d stdout=%q stderr=%q, want clean zero drift", code, stdout.String(), stderr.String())
+	if code != 0 {
+		t.Fatalf("audit on v22 exit = %d, want 0 (stderr=%q)", code, stderr.String())
+	}
+	out := stdout.String()
+	for _, want := range []string{
+		"[nvm]",
+		v20Dir,
+		v22Dir,
+		"[path]",
+		filepath.Join(v22Bin, "node"),
+		filepath.Join(v22Bin, "tsc"),
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("audit on v22 missing %q:\n%s", want, out)
+		}
+	}
+	for _, forbidden := range []string{filepath.Join(usrBin, "rg"), filepath.Join(v20Bin, "node"), "[exempt]"} {
+		if strings.Contains(out, forbidden) {
+			t.Errorf("audit on v22 unexpectedly contained %q:\n%s", forbidden, out)
+		}
 	}
 
-	// 3. Install a new global CLI under v20.11.1 and verify [nvm] table row + --source nvm.
+	// 3. Simulate `nvm use v20.11.1` + global CLI install: [nvm] still shows both versions;
+	//    [path] switches to active v20Bin binaries (node + eslint) and no longer lists inactive v22Bin/tsc.
 	eslintPath := filepath.Join(v20Bin, "eslint")
 	writeBin(eslintPath)
 
@@ -1544,20 +1543,22 @@ func TestRunNVMSourceIntegrationOwnershipAndToggle(t *testing.T) {
 		GOMAXPROCS: 2,
 	})
 	if code != 0 {
-		t.Fatalf("audit exit = %d, want 0 (stderr=%q)", code, stderr.String())
+		t.Fatalf("audit after nvm use exit = %d, want 0 (stderr=%q)", code, stderr.String())
 	}
-	out := stdout.String()
-	if !strings.Contains(out, "[nvm]") || !strings.Contains(out, eslintPath) {
-		t.Errorf("audit stdout = %q, want [nvm] row for %q", out, eslintPath)
+	out = stdout.String()
+	for _, want := range []string{v20Dir, v22Dir, filepath.Join(v20Bin, "node"), eslintPath} {
+		if !strings.Contains(out, want) {
+			t.Errorf("audit after nvm use missing %q:\n%s", want, out)
+		}
 	}
-	if strings.Contains(out, "[path]") {
-		t.Errorf("audit stdout = %q, must not duplicate active nvm binary under [path]", out)
+	if strings.Contains(out, filepath.Join(v22Bin, "tsc")) || strings.Contains(out, filepath.Join(usrBin, "rg")) {
+		t.Errorf("audit after nvm use leaked inactive tsc or baselined rg:\n%s", out)
 	}
 
-	// --source nvm with --all shows only nvm entries (not rg).
+	// 4. --source nvm lists only installed Node version directories (no bin/* executables or rg).
 	stdout.Reset()
 	stderr.Reset()
-	code = cli.Run(t.Context(), []string{"--baseline", baselinePath, "--all", "--source", "nvm"}, cli.Options{
+	code = cli.Run(t.Context(), []string{"--baseline", baselinePath, "--source", "nvm", "--plain"}, cli.Options{
 		Stdout:     &stdout,
 		Stderr:     &stderr,
 		PathEnv:    v20Bin + ":" + usrBin,
@@ -1565,18 +1566,32 @@ func TestRunNVMSourceIntegrationOwnershipAndToggle(t *testing.T) {
 		GOMAXPROCS: 2,
 	})
 	if code != 0 {
-		t.Fatalf("audit --all -s nvm exit = %d, want 0 (stderr=%q)", code, stderr.String())
+		t.Fatalf("audit -s nvm --plain exit = %d, want 0 (stderr=%q)", code, stderr.String())
 	}
-	if strings.Contains(stdout.String(), "rg") || !strings.Contains(stdout.String(), filepath.Join(v22Bin, "tsc")) {
-		t.Errorf("--source nvm stdout = %q, want only nvm entries", stdout.String())
+	wantNVMPlain := v20Dir + "\n" + v22Dir + "\n"
+	if stdout.String() != wantNVMPlain {
+		t.Errorf("-s nvm --plain stdout = %q, want %q", stdout.String(), wantNVMPlain)
 	}
 
-	// 4. When sources.nvm.enabled = false, nvm neither runs nor claims $NVM_DIR,
-	//    so $PATH discovers active v20Bin entries as [path].
+	// 5. When sources.nvm.enabled = false, nvm does not run and $NVM_DIR is not auto-exempted,
+	//    so baselined v22Bin entries are suppressed under [path] while unbaselined v20Bin entries appear.
 	cfgPath := filepath.Join(root, "no-nvm.jsonc")
 	if err := os.WriteFile(cfgPath, []byte(`{"sources": {"nvm": {"enabled": false}}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	stdout.Reset()
+	stderr.Reset()
+	code = cli.Run(t.Context(), []string{"--config", cfgPath, "--baseline", baselinePath}, cli.Options{
+		Stdout:     &stdout,
+		Stderr:     &stderr,
+		PathEnv:    v22Bin + ":" + usrBin,
+		SoftNofile: 1024,
+		GOMAXPROCS: 2,
+	})
+	if code != 0 || stdout.Len() != 0 {
+		t.Errorf("audit with nvm disabled on baselined v22Bin got code=%d stdout=%q stderr=%q, want clean empty output", code, stdout.String(), stderr.String())
+	}
+
 	stdout.Reset()
 	stderr.Reset()
 	code = cli.Run(t.Context(), []string{"--config", cfgPath, "--baseline", baselinePath}, cli.Options{
@@ -1587,74 +1602,10 @@ func TestRunNVMSourceIntegrationOwnershipAndToggle(t *testing.T) {
 		GOMAXPROCS: 2,
 	})
 	if code != 0 {
-		t.Fatalf("audit with nvm disabled exit = %d, want 0 (stderr=%q)", code, stderr.String())
+		t.Fatalf("audit with nvm disabled on v20Bin exit = %d, want 0 (stderr=%q)", code, stderr.String())
 	}
 	if !strings.Contains(stdout.String(), "[path]") || !strings.Contains(stdout.String(), eslintPath) || strings.Contains(stdout.String(), "[nvm]") {
 		t.Errorf("stdout with nvm disabled = %q, want [path] entries from active v20Bin and no [nvm]", stdout.String())
-	}
-
-	// 5. Ignored version dir is skipped during init without warnings, and exempt_sources:["nvm"]
-	//    exempts remaining nvm entries while respecting ignored_paths.
-	ignoredVerDir := filepath.Join(nvmDir, "versions", "node", "v18.0.0")
-	if err := os.MkdirAll(filepath.Join(ignoredVerDir, "bin"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	writeBin(filepath.Join(ignoredVerDir, "bin", "node"))
-	if os.Geteuid() != 0 {
-		if err := os.Chmod(ignoredVerDir, 0o000); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = os.Chmod(ignoredVerDir, 0o755) })
-	}
-
-	rulesCfg := filepath.Join(root, "rules.jsonc")
-	rulesBody := `{
-		"ignored_paths": ["` + ignoredVerDir + `"],
-		"exempt_sources": ["nvm"]
-	}`
-	if err := os.WriteFile(rulesCfg, []byte(rulesBody), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	rulesBaseline := filepath.Join(root, "rules-baseline.json")
-	stdout.Reset()
-	stderr.Reset()
-	code = cli.Run(t.Context(), []string{"init", "--config", rulesCfg, "--baseline", rulesBaseline}, cli.Options{
-		Stdout:     &stdout,
-		Stderr:     &stderr,
-		PathEnv:    usrBin,
-		SoftNofile: 1024,
-		GOMAXPROCS: 2,
-	})
-	if code != 0 || stderr.Len() != 0 {
-		t.Fatalf("init with ignored nvm version: code=%d stderr=%q", code, stderr.String())
-	}
-
-	rb, err := baseline.Load(rulesBaseline)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if rb.Contains("nvm", filepath.Join(ignoredVerDir, "bin", "node")) {
-		t.Errorf("baseline must not contain ignored nvm version node")
-	}
-
-	stdout.Reset()
-	stderr.Reset()
-	code = cli.Run(t.Context(), []string{"--config", rulesCfg, "--baseline", rulesBaseline}, cli.Options{
-		Stdout:     &stdout,
-		Stderr:     &stderr,
-		PathEnv:    usrBin,
-		SoftNofile: 1024,
-		GOMAXPROCS: 2,
-	})
-	if code != 0 {
-		t.Fatalf("audit with exempt_sources=nvm exit = %d, want 0 (stderr=%q)", code, stderr.String())
-	}
-	if !strings.Contains(stdout.String(), "[nvm]") || !strings.Contains(stdout.String(), "[exempt]") {
-		t.Errorf("stdout = %q, want [nvm] entries marked [exempt]", stdout.String())
-	}
-	if strings.Contains(stdout.String(), ignoredVerDir) || strings.Contains(stdout.String(), "rg") {
-		t.Errorf("stdout = %q, must exclude ignored nvm version and baselined rg", stdout.String())
 	}
 }
 
@@ -1742,7 +1693,7 @@ func TestRunFlatpakDiscoveryOwnershipBaselineAndExemptSources(t *testing.T) {
 		t.Errorf("-s flatpak --plain stdout =\n%q\nwant:\n%q", stdout.String(), wantPlain)
 	}
 
-	// 3. crumb init records flatpak + path entries.
+	// 3. crumb init records only path (never flatpak) and still skips exports/bin under path.
 	stdout.Reset()
 	stderr.Reset()
 	code = cli.Run(t.Context(), []string{"init", "--baseline", baselinePath}, cli.Options{
@@ -1755,8 +1706,18 @@ func TestRunFlatpakDiscoveryOwnershipBaselineAndExemptSources(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("init exit = %d, want 0 (stderr=%q)", code, stderr.String())
 	}
+	b, err := baseline.Load(baselinePath)
+	if err != nil {
+		t.Fatalf("baseline.Load() error: %v", err)
+	}
+	if strings.Join(b.Sources, ",") != "path" {
+		t.Errorf("baseline sources = %v, want [path] (flatpak is not snapshotted)", b.Sources)
+	}
+	if b.Contains("path", exportedWrapper) {
+		t.Errorf("exports/bin wrapper %q leaked into baseline under path", exportedWrapper)
+	}
 
-	// 4. Routine version bump (133.0.3 -> 134.0.0) must NOT register as newly installed drift.
+	// 4. Flatpak is always reported live after init (no [exempt] marker), while baselined path entries stay suppressed.
 	writeFlatpakOutput(
 		"org.mozilla.firefox\tx86_64\tstable\tflathub\tuser\tFirefox\t134.0.0\t250.0 MB\n" +
 			"org.gimp.GIMP\tx86_64\tstable\tflathub\tsystem\tGIMP\t2.10.38\t12.4 kB\n",
@@ -1771,13 +1732,16 @@ func TestRunFlatpakDiscoveryOwnershipBaselineAndExemptSources(t *testing.T) {
 		GOMAXPROCS: 2,
 	})
 	if code != 0 {
-		t.Fatalf("audit after version bump exit = %d, want 0 (stderr=%q)", code, stderr.String())
+		t.Fatalf("audit after init exit = %d, want 0 (stderr=%q)", code, stderr.String())
 	}
-	if stdout.Len() != 0 {
-		t.Errorf("version bump should produce empty stdout, got:\n%s", stdout.String())
+	if !strings.Contains(stdout.String(), "org.mozilla.firefox (user, stable)\n") || !strings.Contains(stdout.String(), "org.gimp.GIMP (system, stable)\n") {
+		t.Errorf("expected live flatpak entries without [exempt], got:\n%s", stdout.String())
+	}
+	if strings.Contains(stdout.String(), "[path]") || strings.Contains(stdout.String(), "[exempt]") {
+		t.Errorf("stdout leaked baselined path or [exempt] marker:\n%s", stdout.String())
 	}
 
-	// 5. Installing a new branch registers as newly installed, and exempt_sources shows baselined flatpaks with [exempt].
+	// 5. Installing a new branch appears alongside existing apps, and exempt_sources:["flatpak"] is accepted cleanly.
 	writeFlatpakOutput(
 		"org.mozilla.firefox\tx86_64\tstable\tflathub\tuser\tFirefox\t134.0.0\t250.0 MB\n" +
 			"org.mozilla.firefox\tx86_64\tbeta\tflathub-beta\tuser\tFirefox Beta\t135.0b1\t\n" +
@@ -1800,11 +1764,11 @@ func TestRunFlatpakDiscoveryOwnershipBaselineAndExemptSources(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("audit with exempt_sources exit = %d, want 0 (stderr=%q)", code, stderr.String())
 	}
-	if !strings.Contains(stdout.String(), "org.mozilla.firefox (user, stable)  [exempt]") {
-		t.Errorf("expected baselined exempt flatpak with [exempt], got:\n%s", stdout.String())
+	if !strings.Contains(stdout.String(), "org.mozilla.firefox (user, stable)\n") || !strings.Contains(stdout.String(), "org.mozilla.firefox (user, beta)\n") {
+		t.Errorf("expected all flatpak apps without [exempt], got:\n%s", stdout.String())
 	}
-	if !strings.Contains(stdout.String(), "org.mozilla.firefox (user, beta)\n") {
-		t.Errorf("expected new beta branch without [exempt], got:\n%s", stdout.String())
+	if strings.Contains(stdout.String(), "[exempt]") {
+		t.Errorf("unexpected [exempt] marker in stdout:\n%s", stdout.String())
 	}
 }
 
@@ -1880,6 +1844,7 @@ func TestRunFlatpakDisabledAllowsPathScanAndPartialFailureExitCodes(t *testing.T
 		t.Errorf("expected flatpak stderr in partial failure stderr, got:\n%s", stderr.String())
 	}
 
+	// Init skips specialized flatpak source, so it succeeds and snapshots path (still skipping exports/bin).
 	baselinePath := filepath.Join(root, "baseline.json")
 	stdout.Reset()
 	stderr.Reset()
@@ -1890,11 +1855,15 @@ func TestRunFlatpakDisabledAllowsPathScanAndPartialFailureExitCodes(t *testing.T
 		SoftNofile: 1024,
 		GOMAXPROCS: 2,
 	})
-	if code != 1 {
-		t.Fatalf("init with failing flatpak exit = %d, want 1", code)
+	if code != 0 {
+		t.Fatalf("init with failing flatpak exit = %d, want 0 (stderr=%q)", code, stderr.String())
 	}
-	if _, err := os.Stat(baselinePath); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("baseline %q should not be created on init failure, stat err = %v", baselinePath, err)
+	b, err := baseline.Load(baselinePath)
+	if err != nil {
+		t.Fatalf("baseline.Load() error: %v", err)
+	}
+	if b.Contains("path", exportedWrapper) {
+		t.Errorf("exports/bin wrapper %q leaked into baseline under path", exportedWrapper)
 	}
 }
 
@@ -1976,7 +1945,7 @@ func TestRunSourcesCommand(t *testing.T) {
 			if byName["pipx"]["type"] != "plugin" || byName["pipx"]["enabled"] != false || byName["pipx"]["exempt"] != false {
 				t.Errorf("pipx = %+v", byName["pipx"])
 			}
-			if byName["nvm"]["type"] != "builtin" || byName["nvm"]["enabled"] != false || byName["nvm"]["exempt"] != false {
+			if byName["nvm"]["type"] != "builtin" || byName["nvm"]["enabled"] != false || byName["nvm"]["exempt"] != true {
 				t.Errorf("nvm = %+v", byName["nvm"])
 			}
 			if byName["flatpak"]["type"] != "builtin" || byName["flatpak"]["enabled"] != true || byName["flatpak"]["exempt"] != true {
@@ -2017,9 +1986,8 @@ func TestRunPluginEndToEndDedupFilterAndFailureModes(t *testing.T) {
 	root := t.TempDir()
 	pathDir := filepath.Join(root, "pathbin")
 	shadowDir := filepath.Join(root, "shadowbin")
-	ignoredDir := filepath.Join(root, "ignored")
 	exemptDir := filepath.Join(root, "exempt")
-	for _, d := range []string{pathDir, shadowDir, ignoredDir, exemptDir} {
+	for _, d := range []string{pathDir, shadowDir, exemptDir} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -2028,9 +1996,8 @@ func TestRunPluginEndToEndDedupFilterAndFailureModes(t *testing.T) {
 	sharedTool := filepath.Join(pathDir, "cargo-fmt")
 	shadowTool := filepath.Join(shadowDir, "cargo-fmt")
 	pathOnlyTool := filepath.Join(pathDir, "ls")
-	ignoredTool := filepath.Join(ignoredDir, "noise")
 	exemptTool := filepath.Join(exemptDir, "keep")
-	for _, p := range []string{sharedTool, shadowTool, pathOnlyTool, ignoredTool, exemptTool} {
+	for _, p := range []string{sharedTool, shadowTool, pathOnlyTool, exemptTool} {
 		if err := os.WriteFile(p, []byte("#!/bin/sh\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -2040,7 +2007,6 @@ func TestRunPluginEndToEndDedupFilterAndFailureModes(t *testing.T) {
 	scriptBody := "#!/bin/sh\n" +
 		"echo 'plugin diagnostic line' >&2\n" +
 		"printf '{\"path\":\"" + sharedTool + "\"}\\n'\n" +
-		"printf '{\"path\":\"" + ignoredTool + "\"}\\n'\n" +
 		"printf '{\"path\":\"" + exemptTool + "\"}\\n'\n" +
 		"printf '{\"id\":\"nonfs-1\",\"name\":\"cargo-meta\",\"metadata\":{\"kind\":\"meta\"}}\\n'\n"
 	if err := os.WriteFile(pluginScript, []byte(scriptBody), 0o755); err != nil {
@@ -2055,7 +2021,6 @@ func TestRunPluginEndToEndDedupFilterAndFailureModes(t *testing.T) {
 	cfgPath := filepath.Join(root, "config.jsonc")
 	cfgBody := `{
 		"exempt_paths": ["` + exemptDir + `"],
-		"ignored_paths": ["` + ignoredDir + `"],
 		"plugins": [
 			{
 				"name": "cargo",
@@ -2070,7 +2035,7 @@ func TestRunPluginEndToEndDedupFilterAndFailureModes(t *testing.T) {
 	baselinePath := filepath.Join(root, "baseline.json")
 	pathEnv := pathDir + ":" + shadowDir
 
-	// 1. crumb init records plugin entries (except ignoredTool) and drops duplicate path entry for sharedTool.
+	// 1. crumb init records plugin entries and drops duplicate path entry for sharedTool.
 	var stdout, stderr bytes.Buffer
 	code := cli.Run(t.Context(), []string{"init", "--config", cfgPath, "--baseline", baselinePath}, cli.Options{
 		Stdout:     &stdout,
@@ -2093,14 +2058,11 @@ func TestRunPluginEndToEndDedupFilterAndFailureModes(t *testing.T) {
 	if !b.Contains("path", shadowTool) || !b.Contains("path", pathOnlyTool) {
 		t.Errorf("baseline missing shadowTool or pathOnlyTool")
 	}
-	if b.Contains("cargo", ignoredTool) {
-		t.Errorf("baseline must not contain ignored plugin entry %q", ignoredTool)
-	}
 	if !b.Contains("cargo", exemptTool) || !b.Contains("cargo", "nonfs-1") {
 		t.Errorf("baseline missing exemptTool or nonfs-1")
 	}
 
-	// 2. Audit after init lists only exemptTool (with [exempt]), suppresses ignored & baselined,
+	// 2. Audit after init lists only exemptTool (without [exempt]), suppresses baselined entries,
 	//    and surfaces verbose plugin stderr when -v is set.
 	stdout.Reset()
 	stderr.Reset()
@@ -2114,11 +2076,11 @@ func TestRunPluginEndToEndDedupFilterAndFailureModes(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("audit exit = %d, want 0 (stderr=%q)", code, stderr.String())
 	}
-	if !strings.Contains(stdout.String(), "[cargo]") || !strings.Contains(stdout.String(), exemptTool) || !strings.Contains(stdout.String(), "[exempt]") {
-		t.Errorf("audit stdout = %q, want exempt cargo entry %q", stdout.String(), exemptTool)
+	if !strings.Contains(stdout.String(), "[cargo]") || !strings.Contains(stdout.String(), exemptTool) || strings.Contains(stdout.String(), "[exempt]") {
+		t.Errorf("audit stdout = %q, want exempt cargo entry %q without [exempt]", stdout.String(), exemptTool)
 	}
-	if strings.Contains(stdout.String(), sharedTool) || strings.Contains(stdout.String(), ignoredTool) || strings.Contains(stdout.String(), "nonfs-1") {
-		t.Errorf("audit stdout leaked suppressed/ignored entries:\n%s", stdout.String())
+	if strings.Contains(stdout.String(), sharedTool) || strings.Contains(stdout.String(), "nonfs-1") {
+		t.Errorf("audit stdout leaked suppressed entries:\n%s", stdout.String())
 	}
 	if !strings.Contains(stderr.String(), "plugin diagnostic line") {
 		t.Errorf("verbose stderr = %q, want plugin stderr diagnostic", stderr.String())
@@ -2280,7 +2242,7 @@ func TestRunMultiSourceEcosystemHealthyAndErrUnavailable(t *testing.T) {
 		if err != nil {
 			t.Fatalf("baseline.Load() error: %v", err)
 		}
-		wantSources := []string{"cargo", "flatpak", "nvm", "path"}
+		wantSources := []string{"cargo", "path"}
 		if len(b.Sources) != len(wantSources) {
 			t.Fatalf("b.Sources = %v, want %v", b.Sources, wantSources)
 		}
@@ -2292,25 +2254,31 @@ func TestRunMultiSourceEcosystemHealthyAndErrUnavailable(t *testing.T) {
 		if !b.Contains("cargo", filepath.Join(cargoBin, "bat")) || b.Contains("path", filepath.Join(cargoBin, "bat")) {
 			t.Errorf("cargo should own bat in baseline")
 		}
-		if !b.Contains("nvm", filepath.Join(nvmV22Bin, "node")) || b.Contains("path", filepath.Join(nvmV22Bin, "node")) {
-			t.Errorf("nvm should own node in baseline")
-		}
 		if b.Contains("path", filepath.Join(exportsBin, "org.mozilla.firefox")) {
 			t.Errorf("exports/bin wrapper leaked into baseline under path")
 		}
 
-		// Clean post-init audit emits nothing.
+		// Post-init audit emits live flatpak + nvm version + active $NVM_DIR path binaries,
+		// while suppressing baselined cargo/bat and usrBin/rg.
+		nvmV22Dir := filepath.Dir(nvmV22Bin)
 		stdout.Reset()
 		stderr.Reset()
-		code = cli.Run(t.Context(), []string{"--config", cfgPath, "--baseline", baselinePath}, cli.Options{
+		code = cli.Run(t.Context(), []string{"--config", cfgPath, "--baseline", baselinePath, "--json"}, cli.Options{
 			Stdout:     &stdout,
 			Stderr:     &stderr,
 			PathEnv:    pathEnv,
 			SoftNofile: 1024,
 			GOMAXPROCS: 4,
 		})
-		if code != 0 || stdout.Len() != 0 || stderr.Len() != 0 {
-			t.Fatalf("clean audit got code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+		if code != 0 || stderr.Len() != 0 {
+			t.Fatalf("post-init audit got code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+		}
+		var baseAuditItems []map[string]any
+		if err := json.Unmarshal(stdout.Bytes(), &baseAuditItems); err != nil {
+			t.Fatalf("invalid json: %v\n%s", err, stdout.String())
+		}
+		if len(baseAuditItems) != 3 {
+			t.Fatalf("post-init audit got %d items (%+v), want 3 (flatpak:firefox, nvm:v22.14.0, path:v22/bin/node)", len(baseAuditItems), baseAuditItems)
 		}
 
 		// Add new drift across all 4 ecosystems and verify canonical order + tags.
@@ -2346,13 +2314,21 @@ func TestRunMultiSourceEcosystemHealthyAndErrUnavailable(t *testing.T) {
 		if err := json.Unmarshal(stdout.Bytes(), &items); err != nil {
 			t.Fatalf("invalid json: %v\n%s", err, stdout.String())
 		}
-		if len(items) != 4 {
-			t.Fatalf("got %d drift entries (%+v), want 4", len(items), items)
+		wantPairs := [][2]string{
+			{"cargo", filepath.Join(cargoBin, "eza")},
+			{"flatpak", "system/org.gimp.GIMP/x86_64/stable"},
+			{"flatpak", "user/org.mozilla.firefox/x86_64/stable"},
+			{"nvm", nvmV22Dir},
+			{"path", filepath.Join(nvmV22Bin, "node")},
+			{"path", filepath.Join(nvmV22Bin, "tsc")},
+			{"path", filepath.Join(usrBin, "fd")},
 		}
-		wantOrder := []string{"cargo", "flatpak", "nvm", "path"}
-		for i, src := range wantOrder {
-			if items[i]["source"] != src {
-				t.Errorf("items[%d].source = %v, want %q (all=%+v)", i, items[i]["source"], src, items)
+		if len(items) != len(wantPairs) {
+			t.Fatalf("got %d entries (%+v), want %d", len(items), items, len(wantPairs))
+		}
+		for i, w := range wantPairs {
+			if items[i]["source"] != w[0] || items[i]["id"] != w[1] {
+				t.Errorf("items[%d] = (%v, %v), want (%s, %s)", i, items[i]["source"], items[i]["id"], w[0], w[1])
 			}
 		}
 	})
@@ -2521,9 +2497,9 @@ func TestRunInitAllOrNothingFailureModes(t *testing.T) {
 		},
 		{
 			name:       "multiple failing sources prints all errors",
-			cfgJSON:    `{"plugins":[{"name":"broken","command":["` + exitScript + `"]}]}`,
+			cfgJSON:    `{"plugins":[{"name":"broken","command":["` + exitScript + `"]},{"name":"badjson","command":["` + badNDJSONScript + `"]}]}`,
 			pathEnv:    binDir,
-			wantErrors: []string{"source flatpak:", "flatpak boom", "source broken:", "nonzero failure detail"},
+			wantErrors: []string{"source broken:", "nonzero failure detail", "source badjson:", "line 1"},
 		},
 	}
 
@@ -2653,13 +2629,16 @@ func TestRunAuditPartialFailureTotalFailureAndPathOwnerExclusions(t *testing.T) 
 		if err := json.Unmarshal(stdout.Bytes(), &items); err != nil {
 			t.Fatalf("stdout invalid JSON: %v\n%s", err, stdout.String())
 		}
-		if len(items) != 3 {
-			t.Fatalf("got %d items (%+v), want 3 (cargo:eza, nvm:tsc, path:newpath)", len(items), items)
-		}
+		nvmV22Dir := filepath.Dir(nvmV22Bin)
 		want := [][2]string{
 			{"cargo", sharedCargoBin},
-			{"nvm", newNVMBin},
+			{"nvm", nvmV22Dir},
+			{"path", baseNVMBin},
+			{"path", newNVMBin},
 			{"path", newPathBin},
+		}
+		if len(items) != len(want) {
+			t.Fatalf("got %d items (%+v), want %d", len(items), items, len(want))
 		}
 		for i, w := range want {
 			if items[i]["source"] != w[0] || items[i]["id"] != w[1] {
@@ -2696,7 +2675,7 @@ func TestRunAuditPartialFailureTotalFailureAndPathOwnerExclusions(t *testing.T) 
 		}
 	})
 
-	t.Run("failing nvm source still preserves PathOwner exclusion in $PATH", func(t *testing.T) {
+	t.Run("failing nvm source exits 2 while $PATH still discovers active nvm binaries and other path entries", func(t *testing.T) {
 		isolateHostEnv(t)
 
 		root := t.TempDir()
@@ -2709,8 +2688,7 @@ func TestRunAuditPartialFailureTotalFailureAndPathOwnerExclusions(t *testing.T) 
 				t.Fatal(err)
 			}
 		}
-		// Self-referencing symlink at versions/node triggers ELOOP in os.ReadDir, failing nvm.Discover
-		// while nvm.OwnedPaths() still owns $NVM_DIR.
+		// Self-referencing symlink at versions/node triggers ELOOP in os.ReadDir, failing nvm.Discover.
 		if err := os.Symlink("node", filepath.Join(nvmVersions, "node")); err != nil {
 			t.Fatal(err)
 		}
@@ -2737,8 +2715,9 @@ func TestRunAuditPartialFailureTotalFailureAndPathOwnerExclusions(t *testing.T) 
 		if !strings.Contains(stderr.String(), "source nvm:") {
 			t.Errorf("stderr = %q, want nvm source error", stderr.String())
 		}
-		if strings.TrimSpace(stdout.String()) != filepath.Join(usrBin, "rg") {
-			t.Errorf("stdout = %q, want only %q (nvm binary must not leak under [path])", stdout.String(), filepath.Join(usrBin, "rg"))
+		wantPlain := filepath.Join(nvmActiveBin, "node") + "\n" + filepath.Join(usrBin, "rg") + "\n"
+		if stdout.String() != wantPlain {
+			t.Errorf("stdout = %q, want %q", stdout.String(), wantPlain)
 		}
 	})
 }

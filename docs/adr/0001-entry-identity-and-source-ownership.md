@@ -1,6 +1,6 @@
 # Entry Identity and Source Ownership
 
-Status: accepted
+Status: superseded by ADR-0003
 
 Crumb identifies every discovered Entry against the Baseline using a Source-scoped composite key `(source, id)` and assigns overlapping filesystem paths to the more specialized Source rather than `$PATH`. Specifically: `$PATH` and `nvm` use `canonical_parent_dir + binary_name` (collapsing Linux merged-`/usr` directory aliases like `/bin -> /usr/bin` while keeping shadowed binaries in distinct directories separate); `flatpak` uses `<installation>/<application>/<arch>/<branch>` and intentionally omits `version` so routine app updates do not register as newly installed drift; and when specialized Sources are enabled, `$PATH` skips `$NVM_DIR` and Flatpak `exports/bin`, with canonical-path deduplication letting any specialized Source (including runtime plugins) take precedence over `$PATH`.
 
