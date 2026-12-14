@@ -12,7 +12,6 @@ type jsonEntry struct {
 	Source        string            `json:"source"`
 	ID            string            `json:"id"`
 	Name          string            `json:"name"`
-	Exempt        bool              `json:"exempt"`
 	Path          string            `json:"path,omitempty"`
 	Mode          string            `json:"mode,omitempty"`
 	Owner         string            `json:"owner,omitempty"`
@@ -24,7 +23,7 @@ type jsonEntry struct {
 }
 
 // WriteJSON writes entries to w as a JSON array.
-func WriteJSON(w io.Writer, entries []model.AuditEntry) error {
+func WriteJSON(w io.Writer, entries []model.Entry) error {
 	out := make([]jsonEntry, 0, len(entries))
 	for _, e := range entries {
 		var mode string
@@ -35,7 +34,6 @@ func WriteJSON(w io.Writer, entries []model.AuditEntry) error {
 			Source:        e.Source,
 			ID:            e.ID,
 			Name:          e.Name,
-			Exempt:        e.Exempt,
 			Path:          e.Path,
 			Mode:          mode,
 			Owner:         e.Owner,

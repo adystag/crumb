@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -359,39 +358,6 @@ func TestPluginNonFilesystemDuplicateIDsAndLineNumberedErrors(t *testing.T) {
 		}
 		if meta["arg1"] != "two words; $CRUMB_SOURCE_NAME" || meta["arg2"] != "$(echo nope)" {
 			t.Errorf("args were shell-expanded or split: arg1=%q arg2=%q", meta["arg1"], meta["arg2"])
-		}
-	})
-
-	t.Run("respects IgnorePath for path-backed entries", func(t *testing.T) {
-		dir := t.TempDir()
-		keep := filepath.Join(dir, "keep")
-		skip := filepath.Join(dir, "skip")
-		for _, p := range []string{keep, skip} {
-			if err := os.WriteFile(p, []byte("#!/bin/sh\n"), 0o755); err != nil {
-				t.Fatal(err)
-			}
-		}
-		payloadFile := filepath.Join(dir, "paths.ndjson")
-		ndjson := fmt.Sprintf("{\"path\": %q}\n{\"path\": %q}\n", skip, keep)
-		if err := os.WriteFile(payloadFile, []byte(ndjson), 0o600); err != nil {
-			t.Fatal(err)
-		}
-
-		src := plugin.New(plugin.Options{
-			Name:       "cargo",
-			Command:    []string{exe, "emit-file", payloadFile},
-			IgnorePath: func(p string) bool { return p == skip },
-		})
-		entries, err := src.Discover(t.Context())
-		if err != nil {
-			t.Fatalf("Discover() error: %v", err)
-		}
-		got := make([]string, len(entries))
-		for i, e := range entries {
-			got[i] = e.Path
-		}
-		if !slices.Equal(got, []string{keep}) {
-			t.Errorf("entries paths = %v, want [%s]", got, keep)
 		}
 	})
 }

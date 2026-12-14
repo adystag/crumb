@@ -18,10 +18,8 @@ import (
 // DirScanOptions configures sequential executable scanning within a single directory.
 type DirScanOptions struct {
 	SourceName string
-	IgnorePath func(canonicalPath string) bool
 	Enricher   *Enricher
 	Warn       func(msg string)
-	Metadata   func(entryName string) map[string]string
 }
 
 // ScanDirs executes scanDir concurrently over dirs using up to workers goroutines
@@ -133,9 +131,6 @@ func ScanExecDir(ctx context.Context, dir string, opts DirScanOptions) ([]model.
 
 		name := de.Name()
 		fullPath := filepath.Join(dir, name)
-		if opts.IgnorePath != nil && opts.IgnorePath(fullPath) {
-			continue
-		}
 
 		statInfo, err := os.Stat(fullPath)
 		if err != nil {
@@ -153,9 +148,6 @@ func ScanExecDir(ctx context.Context, dir string, opts DirScanOptions) ([]model.
 			ID:     fullPath,
 			Name:   name,
 			Path:   fullPath,
-		}
-		if opts.Metadata != nil {
-			entry.Metadata = opts.Metadata(name)
 		}
 		if err := enricher.Enrich(&entry); err != nil {
 			if errors.Is(err, fs.ErrPermission) {

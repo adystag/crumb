@@ -175,7 +175,6 @@ func TestScanDirsAndScanExecDir(t *testing.T) {
 
 	writeFile(filepath.Join(dirA, "node"), 0o755)
 	writeFile(filepath.Join(dirA, "readme.txt"), 0o644)
-	writeFile(filepath.Join(dirA, "ignored"), 0o755)
 	if err := os.Mkdir(filepath.Join(dirA, "subdir"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -210,16 +209,12 @@ func TestScanDirsAndScanExecDir(t *testing.T) {
 
 	entries, err := source.ScanDirs(t.Context(), []string{dirA, dirB, filepath.Join(root, "nonexistent")}, 2, func(ctx context.Context, dir string) ([]model.Entry, error) {
 		return source.ScanExecDir(ctx, dir, source.DirScanOptions{
-			SourceName: "nvm",
-			IgnorePath: func(p string) bool { return filepath.Base(p) == "ignored" },
+			SourceName: "path",
 			Enricher:   enricher,
 			Warn: func(msg string) {
 				mu.Lock()
 				warnings = append(warnings, msg)
 				mu.Unlock()
-			},
-			Metadata: func(name string) map[string]string {
-				return map[string]string{"dir": filepath.Base(dir), "bin": name}
 			},
 		})
 	})
@@ -244,7 +239,7 @@ func TestScanDirsAndScanExecDir(t *testing.T) {
 	}
 
 	tsc := byID[filepath.Join(dirB, "tsc")]
-	if tsc.Source != "nvm" || tsc.Metadata["dir"] != "b" || tsc.SymlinkTarget != realTarget {
+	if tsc.Source != "path" || tsc.SymlinkTarget != realTarget {
 		t.Errorf("unexpected tsc entry: %+v", tsc)
 	}
 

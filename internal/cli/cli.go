@@ -173,7 +173,6 @@ func Run(ctx context.Context, args []string, opts Options) int {
 	var jsonOut bool
 	var plainOut bool
 	var exemptPaths stringSliceOpt
-	var ignorePaths stringSliceOpt
 	var sourceFilter stringSliceOpt
 
 	fs := newFlagSet("crumb")
@@ -184,7 +183,6 @@ func Run(ctx context.Context, args []string, opts Options) int {
 	fs.BoolVar(&showAll, "all", false, "list all discovered entries even if present in baseline")
 	fs.BoolVar(&showAll, "a", false, "list all discovered entries even if present in baseline")
 	fs.Var(&exemptPaths, "exempt-path", "always list entries under path even if in baseline")
-	fs.Var(&ignorePaths, "ignore-path", "never scan or list entries under path")
 	fs.Var(&sourceFilter, "source", "filter audit to named source")
 	fs.Var(&sourceFilter, "s", "filter audit to named source")
 
@@ -234,10 +232,6 @@ func Run(ctx context.Context, args []string, opts Options) int {
 		}
 		switch rest[0] {
 		case "version":
-			if len(ignorePaths) > 0 {
-				errLine("crumb: --ignore-path cannot be used with subcommand \"version\"")
-				return 1
-			}
 			if len(rest) > 1 {
 				for _, a := range rest[1:] {
 					if a == "-h" || a == "--help" {
@@ -254,18 +248,10 @@ func Run(ctx context.Context, args []string, opts Options) int {
 			}
 			return 0
 		case "init":
-			return runInit(ctx, rest[1:], &g, ignorePaths, opts, stdout, errLine)
+			return runInit(ctx, rest[1:], &g, opts, stdout, errLine)
 		case "status":
-			if len(ignorePaths) > 0 {
-				errLine("crumb: --ignore-path cannot be used with subcommand \"status\"")
-				return 1
-			}
 			return runStatus(ctx, rest[1:], jsonOut, &g, stdout, errLine)
 		case "sources":
-			if len(ignorePaths) > 0 {
-				errLine("crumb: --ignore-path cannot be used with subcommand \"sources\"")
-				return 1
-			}
 			return runSources(ctx, rest[1:], jsonOut, &g, stdout, errLine)
 		default:
 			errLine(fmt.Sprintf("crumb: unknown command %q (run 'crumb --help' for usage)", rest[0]))
@@ -278,7 +264,6 @@ func Run(ctx context.Context, args []string, opts Options) int {
 		jsonOut:      jsonOut,
 		plainOut:     plainOut,
 		exemptPaths:  exemptPaths,
-		ignorePaths:  ignorePaths,
 		sourceFilter: sourceFilter,
 		global:       &g,
 		opts:         opts,
@@ -292,7 +277,6 @@ type auditRequest struct {
 	jsonOut      bool
 	plainOut     bool
 	exemptPaths  []string
-	ignorePaths  []string
 	sourceFilter []string
 	global       *globalFlags
 	opts         Options
@@ -311,18 +295,6 @@ func runAudit(ctx context.Context, req auditRequest) int {
 	}
 
 	selectedSources, err := validateSourceFilter(req.sourceFilter, cfg, req.opts)
-	if err != nil {
-		req.errLine(fmt.Sprintf("crumb: %v", err))
-		return 1
-	}
-
-	rules, err := filter.New(filter.Options{
-		ConfigExemptPaths:  cfg.ExemptPaths,
-		ConfigIgnoredPaths: cfg.IgnoredPaths,
-		CLIExemptPaths:     req.exemptPaths,
-		CLIIgnoredPaths:    req.ignorePaths,
-		ExemptSources:      cfg.ExemptSources,
-	})
 	if err != nil {
 		req.errLine(fmt.Sprintf("crumb: %v", err))
 		return 1
@@ -349,7 +321,26 @@ func runAudit(ctx context.Context, req auditRequest) int {
 		return 1
 	}
 
-	sources := buildSources(workers, req.global.verbose, cfg, rules, selectedSources, req.opts, req.errLine)
+	sources, defaultExemptPaths := buildAuditSources(workers, req.global.verbose, cfg, selectedSources, req.opts, req.errLine)
+
+	cfgExemptPaths := append(slices.Clone(cfg.ExemptPaths), defaultExemptPaths...)
+	exemptSources := slices.Clone(cfg.ExemptSources)
+	for _, name := range config.BuiltinSources() {
+		if config.IsSpecializedBuiltinSource(name) {
+			exemptSources = append(exemptSources, name)
+		}
+	}
+
+	rules, err := filter.New(filter.Options{
+		ConfigExemptPaths: cfgExemptPaths,
+		CLIExemptPaths:    req.exemptPaths,
+		ExemptSources:     exemptSources,
+	})
+	if err != nil {
+		req.errLine(fmt.Sprintf("crumb: %v", err))
+		return 1
+	}
+
 	res, err := (audit.Runner{Workers: workers}).Run(ctx, sources)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -388,7 +379,6 @@ func runInit(
 	ctx context.Context,
 	args []string,
 	g *globalFlags,
-	ignorePaths stringSliceOpt,
 	opts Options,
 	stdout io.Writer,
 	errLine func(string),
@@ -398,7 +388,6 @@ func runInit(
 	registerGlobalFlags(fs, g)
 	fs.BoolVar(&force, "force", false, "overwrite existing baseline")
 	fs.BoolVar(&force, "f", false, "overwrite existing baseline")
-	fs.Var(&ignorePaths, "ignore-path", "never scan or record entries under path")
 
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -419,17 +408,6 @@ func runInit(
 
 	cfg, ok := loadConfig(g, errLine)
 	if !ok {
-		return 1
-	}
-
-	rules, err := filter.New(filter.Options{
-		ConfigExemptPaths:  cfg.ExemptPaths,
-		ConfigIgnoredPaths: cfg.IgnoredPaths,
-		CLIIgnoredPaths:    ignorePaths,
-		ExemptSources:      cfg.ExemptSources,
-	})
-	if err != nil {
-		errLine(fmt.Sprintf("crumb init: %v", err))
 		return 1
 	}
 
@@ -458,7 +436,7 @@ func runInit(
 		}
 	}
 
-	sources := buildSources(workers, g.verbose, cfg, rules, nil, opts, errLine)
+	sources := buildInitSources(workers, g.verbose, cfg, opts, errLine)
 	res, err := (audit.Runner{Workers: workers}).Run(ctx, sources)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -480,13 +458,7 @@ func runInit(
 		nowFn = time.Now
 	}
 
-	entries := make([]model.Entry, len(res.Entries))
-	for i, ae := range res.Entries {
-		entries[i] = ae.Entry
-	}
-	entries = audit.FilterIgnored(entries, rules)
-
-	b := baseline.New(nowFn(), Version, res.SucceededSources, entries)
+	b := baseline.New(nowFn(), Version, res.SucceededSources, res.Entries)
 	if err := baseline.Save(ctx, baselinePath, b); err != nil {
 		if ctx.Err() != nil {
 			return ExitCodeForContext(ctx)
@@ -622,7 +594,7 @@ func collectSourceInfo(cfg config.Config) []model.SourceInfo {
 			Name:    name,
 			Type:    "builtin",
 			Enabled: cfg.SourceEnabled(name),
-			Exempt:  isExempt,
+			Exempt:  isExempt || config.IsSpecializedBuiltinSource(name),
 		})
 	}
 	for _, p := range cfg.Plugins {
@@ -756,92 +728,94 @@ func resolveWorkers(g *globalFlags, cfg config.Config, opts Options, errLine fun
 	return workers, true
 }
 
-func buildSources(
+type pathExempter interface {
+	ExemptPaths() []string
+}
+
+func buildAllSources(
 	workers int,
 	verbose bool,
 	cfg config.Config,
-	rules *filter.Matcher,
-	selected map[string]struct{},
 	opts Options,
 	errLine func(string),
 ) []source.Source {
-	var all []source.Source
 	if opts.Sources != nil {
-		all = opts.Sources
-	} else {
-		pathEnv := opts.PathEnv
-		if pathEnv == "" {
-			pathEnv = os.Getenv("PATH")
-		}
-
-		var verboseFn func(string)
-		if verbose {
-			verboseFn = func(msg string) { errLine("crumb: " + msg) }
-		}
-
-		var ignoreDir, ignorePath func(string) bool
-		if rules != nil {
-			ignoreDir = rules.ShouldSkipDir
-			ignorePath = rules.IsIgnored
-		}
-
-		enricher := &source.Enricher{}
-		nvmSrc := nvm.New(nvm.Options{
-			NVMDir:        os.Getenv("NVM_DIR"),
-			XDGConfigHome: os.Getenv("XDG_CONFIG_HOME"),
-			HomeDir:       os.Getenv("HOME"),
-			Workers:       workers,
-			IgnoreDir:     ignoreDir,
-			IgnorePath:    ignorePath,
-			Enricher:      enricher,
-			Warn:          errLine,
-			Verbose:       verboseFn,
-		})
-		flatpakSrc := flatpak.New(flatpak.Options{
-			PathEnv: pathEnv,
-		})
-
-		specialized := make([]source.Source, 0, 2+len(cfg.Plugins))
-		specialized = append(specialized, nvmSrc, flatpakSrc)
-		for _, p := range cfg.Plugins {
-			timeout, err := time.ParseDuration(p.Timeout)
-			if err != nil || timeout <= 0 {
-				timeout = plugin.DefaultTimeout
-			}
-			specialized = append(specialized, plugin.New(plugin.Options{
-				Name:       p.Name,
-				Command:    p.Command,
-				Timeout:    timeout,
-				IgnorePath: ignorePath,
-				Enricher:   enricher,
-				Warn:       errLine,
-				Verbose:    verboseFn,
-			}))
-		}
-		var ownedPaths []string
-		for _, src := range specialized {
-			if !cfg.SourceEnabled(src.Name()) {
-				continue
-			}
-			if owner, ok := src.(source.PathOwner); ok {
-				ownedPaths = append(ownedPaths, owner.OwnedPaths()...)
-			}
-		}
-
-		pathSrc := pathsrc.New(pathsrc.Options{
-			PathEnv:    pathEnv,
-			Workers:    workers,
-			OwnedPaths: ownedPaths,
-			IgnoreDir:  ignoreDir,
-			IgnorePath: ignorePath,
-			Enricher:   enricher,
-			Warn:       errLine,
-			Verbose:    verboseFn,
-		})
-
-		all = append([]source.Source{pathSrc}, specialized...)
+		return opts.Sources
 	}
 
+	pathEnv := opts.PathEnv
+	if pathEnv == "" {
+		pathEnv = os.Getenv("PATH")
+	}
+
+	var verboseFn func(string)
+	if verbose {
+		verboseFn = func(msg string) { errLine("crumb: " + msg) }
+	}
+
+	enricher := &source.Enricher{}
+	nvmSrc := nvm.New(nvm.Options{
+		NVMDir:        os.Getenv("NVM_DIR"),
+		XDGConfigHome: os.Getenv("XDG_CONFIG_HOME"),
+		HomeDir:       os.Getenv("HOME"),
+		Enricher:      enricher,
+		Warn:          errLine,
+		Verbose:       verboseFn,
+	})
+	flatpakSrc := flatpak.New(flatpak.Options{
+		PathEnv: pathEnv,
+	})
+
+	specialized := make([]source.Source, 0, 2+len(cfg.Plugins))
+	specialized = append(specialized, nvmSrc, flatpakSrc)
+	for _, p := range cfg.Plugins {
+		timeout, err := time.ParseDuration(p.Timeout)
+		if err != nil || timeout <= 0 {
+			timeout = plugin.DefaultTimeout
+		}
+		specialized = append(specialized, plugin.New(plugin.Options{
+			Name:     p.Name,
+			Command:  p.Command,
+			Timeout:  timeout,
+			Enricher: enricher,
+			Warn:     errLine,
+			Verbose:  verboseFn,
+		}))
+	}
+
+	var ownedPaths []string
+	for _, src := range specialized {
+		if !cfg.SourceEnabled(src.Name()) {
+			continue
+		}
+		if owner, ok := src.(source.PathOwner); ok {
+			ownedPaths = append(ownedPaths, owner.OwnedPaths()...)
+		}
+	}
+
+	pathSrc := pathsrc.New(pathsrc.Options{
+		PathEnv:    pathEnv,
+		Workers:    workers,
+		OwnedPaths: ownedPaths,
+		Enricher:   enricher,
+		Warn:       errLine,
+		Verbose:    verboseFn,
+	})
+
+	return append([]source.Source{pathSrc}, specialized...)
+}
+
+func buildAuditSources(
+	workers int,
+	verbose bool,
+	cfg config.Config,
+	selected map[string]struct{},
+	opts Options,
+	errLine func(string),
+) ([]source.Source, []string) {
+	all := buildAllSources(workers, verbose, cfg, opts, errLine)
+
+	var defaultExemptPaths []string
 	filtered := make([]source.Source, 0, len(all))
 	for _, src := range all {
 		if src == nil {
@@ -851,6 +825,9 @@ func buildSources(
 		if !cfg.SourceEnabled(name) {
 			continue
 		}
+		if exempter, ok := src.(pathExempter); ok {
+			defaultExemptPaths = append(defaultExemptPaths, exempter.ExemptPaths()...)
+		}
 		if selected != nil {
 			if _, ok := selected[name]; !ok {
 				continue
@@ -858,10 +835,33 @@ func buildSources(
 		}
 		filtered = append(filtered, src)
 	}
+	return filtered, defaultExemptPaths
+}
+
+func buildInitSources(
+	workers int,
+	verbose bool,
+	cfg config.Config,
+	opts Options,
+	errLine func(string),
+) []source.Source {
+	all := buildAllSources(workers, verbose, cfg, opts, errLine)
+
+	filtered := make([]source.Source, 0, len(all))
+	for _, src := range all {
+		if src == nil {
+			continue
+		}
+		name := src.Name()
+		if !cfg.SourceEnabled(name) || config.IsSpecializedBuiltinSource(name) {
+			continue
+		}
+		filtered = append(filtered, src)
+	}
 	return filtered
 }
 
-func writeAuditOutput(w io.Writer, entries []model.AuditEntry, jsonOut, plainOut bool) error {
+func writeAuditOutput(w io.Writer, entries []model.Entry, jsonOut, plainOut bool) error {
 	switch {
 	case jsonOut:
 		return output.WriteJSON(w, entries)
@@ -884,14 +884,12 @@ func printUsage(w io.Writer) {
 Audit Flags:
   -a, --all                List all discovered entries even if present in baseline
       --exempt-path <path> Always list entries under path even if in baseline (repeatable)
-      --ignore-path <path> Never scan or list entries under path (repeatable)
   -s, --source <name>      Filter audit to named source (repeatable)
       --json               Emit results as a JSON array
       --plain              Emit one path (or ID) per line
 
 Init Flags:
   -f, --force              Overwrite an existing baseline file
-      --ignore-path <path> Never scan or record entries under path (repeatable)
 
 Status Flags:
       --json               Emit baseline status as JSON

@@ -22,30 +22,21 @@ type Options struct {
 	NVMDir        string
 	XDGConfigHome string
 	HomeDir       string
-	Workers       int
-	IgnoreDir     func(dirPath string) bool
-	IgnorePath    func(canonicalPath string) bool
 	Enricher      *source.Enricher
 	Warn          func(msg string)
 	Verbose       func(msg string)
 }
 
-// Source discovers executable Entries installed under nvm's modern Node.js
-// version layout without invoking the nvm shell function.
+// Source discovers installed Node.js runtime versions under nvm's modern layout
+// without invoking the nvm shell function.
 type Source struct {
 	opts Options
 }
 
-var (
-	_ source.Source    = (*Source)(nil)
-	_ source.PathOwner = (*Source)(nil)
-)
+var _ source.Source = (*Source)(nil)
 
 // New constructs an nvm Source with the given options.
 func New(opts Options) *Source {
-	if opts.Workers <= 0 {
-		opts.Workers = 1
-	}
 	return &Source{opts: opts}
 }
 
@@ -54,143 +45,11 @@ func (s *Source) Name() string {
 	return sourceName
 }
 
-// OwnedPaths returns the canonical $NVM_DIR path when an nvm root exists.
-func (s *Source) OwnedPaths() []string {
-	root, ok := s.resolveRoot()
-	if !ok {
-		return nil
-	}
-	return []string{root}
-}
-
-// Discover scans modern $NVM_DIR/versions/node/<version>/bin directories.
-func (s *Source) Discover(ctx context.Context) ([]model.Entry, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	root, ok := s.resolveRoot()
-	if !ok {
-		return nil, source.ErrUnavailable
-	}
-
-	dirs, versionByDir, err := s.prepareBinDirs(ctx, root)
-	if err != nil {
-		return nil, err
-	}
-	if len(dirs) == 0 {
-		return nil, nil
-	}
-
-	enricher := s.opts.Enricher
-	if enricher == nil {
-		enricher = &source.Enricher{}
-	}
-
-	poolSize := min(s.opts.Workers, len(dirs))
-	if s.opts.Verbose != nil {
-		s.opts.Verbose(fmt.Sprintf("nvm: scanning %d directories with %d workers", len(dirs), poolSize))
-	}
-
-	return source.ScanDirs(ctx, dirs, s.opts.Workers, func(ctx context.Context, dir string) ([]model.Entry, error) {
-		version := versionByDir[dir]
-		return source.ScanExecDir(ctx, dir, source.DirScanOptions{
-			SourceName: sourceName,
-			IgnorePath: s.opts.IgnorePath,
-			Enricher:   enricher,
-			Warn:       s.opts.Warn,
-			Metadata: func(string) map[string]string {
-				return map[string]string{"node_version": version}
-			},
-		})
-	})
-}
-
-func (s *Source) prepareBinDirs(ctx context.Context, root string) ([]string, map[string]string, error) {
-	if s.isDirIgnored(root) {
-		return nil, nil, nil
-	}
-
-	versionsDir := filepath.Join(root, "versions", "node")
-	if s.isDirIgnored(versionsDir) {
-		return nil, nil, nil
-	}
-
-	versionEntries, err := os.ReadDir(versionsDir)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
-			return nil, nil, nil
-		}
-		if errors.Is(err, fs.ErrPermission) {
-			source.WarnPermission(s.opts.Warn, versionsDir, err)
-			return nil, nil, nil
-		}
-		return nil, nil, fmt.Errorf("read directory %s: %w", versionsDir, err)
-	}
-
-	dirs := make([]string, 0, len(versionEntries))
-	versionByDir := make(map[string]string, len(versionEntries))
-
-	for _, de := range versionEntries {
-		if err := ctx.Err(); err != nil {
-			return nil, nil, err
-		}
-
-		version := de.Name()
-		versionDir := filepath.Join(versionsDir, version)
-		if s.isDirIgnored(versionDir) {
-			continue
-		}
-
-		binDir := filepath.Join(versionDir, "bin")
-		if s.isDirIgnored(binDir) {
-			continue
-		}
-
-		resolved, err := filepath.EvalSymlinks(binDir)
-		if err != nil {
-			if errors.Is(err, fs.ErrPermission) {
-				source.WarnPermission(s.opts.Warn, binDir, err)
-			}
-			continue
-		}
-		canonBin := filepath.Clean(resolved)
-		if s.isDirIgnored(canonBin) {
-			continue
-		}
-
-		info, err := os.Stat(canonBin)
-		if err != nil {
-			if errors.Is(err, fs.ErrPermission) {
-				source.WarnPermission(s.opts.Warn, canonBin, err)
-			}
-			continue
-		}
-		if !info.IsDir() {
-			continue
-		}
-
-		if _, dup := versionByDir[canonBin]; dup {
-			continue
-		}
-		versionByDir[canonBin] = version
-		dirs = append(dirs, canonBin)
-	}
-
-	return dirs, versionByDir, nil
-}
-
-func (s *Source) isDirIgnored(dir string) bool {
-	ignoreDir := s.opts.IgnoreDir
-	if ignoreDir == nil {
-		ignoreDir = s.opts.IgnorePath
-	}
-	return ignoreDir != nil && ignoreDir(dir)
-}
-
-func (s *Source) resolveRoot() (string, bool) {
+// RootDir returns the absolute canonical $NVM_DIR path when an nvm root exists.
+func (s *Source) RootDir() (string, bool) {
 	if nvmDir := stripTrailingSlashes(s.opts.NVMDir); nvmDir != "" {
 		if isExistingDir(nvmDir) {
-			return source.CanonicalizeExisting(nvmDir), true
+			return canonicalizeRoot(nvmDir), true
 		}
 		return "", false
 	}
@@ -198,7 +57,7 @@ func (s *Source) resolveRoot() (string, bool) {
 	if xdg := stripTrailingSlashes(s.opts.XDGConfigHome); xdg != "" {
 		candidate := filepath.Join(xdg, "nvm")
 		if isExistingDir(candidate) {
-			return source.CanonicalizeExisting(candidate), true
+			return canonicalizeRoot(candidate), true
 		}
 	}
 
@@ -207,12 +66,173 @@ func (s *Source) resolveRoot() (string, bool) {
 		for _, rel := range []string{filepath.Join(".config", "nvm"), ".nvm"} {
 			candidate := filepath.Join(home, rel)
 			if isExistingDir(candidate) {
-				return source.CanonicalizeExisting(candidate), true
+				return canonicalizeRoot(candidate), true
 			}
 		}
 	}
 
 	return "", false
+}
+
+// ExemptPaths returns the canonical $NVM_DIR root (plus the canonical target of
+// versions/node when it symlinks outside $NVM_DIR) so active Node executables on
+// $PATH are always listed by default when nvm is enabled.
+func (s *Source) ExemptPaths() []string {
+	root, ok := s.RootDir()
+	if !ok {
+		return nil
+	}
+	paths := []string{root}
+	versionsDir := filepath.Join(root, "versions", "node")
+	if canonVersions := source.CanonicalizeExisting(versionsDir); canonVersions != versionsDir && !source.HasSegmentPrefix(canonVersions, root) {
+		paths = append(paths, canonVersions)
+	}
+	return paths
+}
+
+type versionCandidate struct {
+	version   string
+	path      string
+	isSymlink bool
+}
+
+// Discover scans modern $NVM_DIR/versions/node/<version> directories and emits
+// one path-backed Entry per installed Node.js version containing an executable bin/node.
+func (s *Source) Discover(ctx context.Context) ([]model.Entry, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	root, ok := s.RootDir()
+	if !ok {
+		return nil, source.ErrUnavailable
+	}
+
+	versionsDir := filepath.Join(root, "versions", "node")
+	if s.opts.Verbose != nil {
+		s.opts.Verbose(fmt.Sprintf("nvm: scanning %s", versionsDir))
+	}
+
+	versionEntries, err := os.ReadDir(versionsDir)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+			return nil, nil
+		}
+		if errors.Is(err, fs.ErrPermission) {
+			source.WarnPermission(s.opts.Warn, versionsDir, err)
+			return nil, nil
+		}
+		return nil, fmt.Errorf("read directory %s: %w", versionsDir, err)
+	}
+
+	candidates := make(map[string]versionCandidate, len(versionEntries))
+	canonOrder := make([]string, 0, len(versionEntries))
+
+	for _, de := range versionEntries {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+
+		version := de.Name()
+		versionDir := filepath.Join(versionsDir, version)
+
+		dt := de.Type()
+		isSymlink := dt&fs.ModeSymlink != 0
+		if dt == 0 {
+			if linfo, lerr := os.Lstat(versionDir); lerr == nil {
+				isSymlink = linfo.Mode()&fs.ModeSymlink != 0
+			}
+		}
+
+		resolved, err := filepath.EvalSymlinks(versionDir)
+		if err != nil {
+			if errors.Is(err, fs.ErrPermission) {
+				source.WarnPermission(s.opts.Warn, versionDir, err)
+			}
+			continue
+		}
+		canonDir := filepath.Clean(resolved)
+
+		info, err := os.Stat(canonDir)
+		if err != nil {
+			if errors.Is(err, fs.ErrPermission) {
+				source.WarnPermission(s.opts.Warn, canonDir, err)
+			}
+			continue
+		}
+		if !info.IsDir() {
+			continue
+		}
+
+		nodeBin := filepath.Join(canonDir, "bin", "node")
+		nodeInfo, err := os.Stat(nodeBin)
+		if err != nil {
+			if errors.Is(err, fs.ErrPermission) {
+				source.WarnPermission(s.opts.Warn, nodeBin, err)
+			}
+			continue
+		}
+		if !nodeInfo.Mode().IsRegular() || nodeInfo.Mode().Perm()&0o111 == 0 {
+			continue
+		}
+
+		if existing, dup := candidates[canonDir]; dup {
+			if existing.isSymlink && !isSymlink {
+				candidates[canonDir] = versionCandidate{
+					version:   version,
+					path:      versionDir,
+					isSymlink: false,
+				}
+			}
+			continue
+		}
+
+		candidates[canonDir] = versionCandidate{
+			version:   version,
+			path:      versionDir,
+			isSymlink: isSymlink,
+		}
+		canonOrder = append(canonOrder, canonDir)
+	}
+
+	if len(canonOrder) == 0 {
+		return nil, nil
+	}
+
+	enricher := s.opts.Enricher
+	if enricher == nil {
+		enricher = &source.Enricher{}
+	}
+
+	entries := make([]model.Entry, 0, len(canonOrder))
+	for _, canonDir := range canonOrder {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		c := candidates[canonDir]
+		entry := model.Entry{
+			Source:   sourceName,
+			ID:       c.path,
+			Name:     c.version,
+			Path:     c.path,
+			Metadata: map[string]string{"node_version": c.version},
+		}
+		if err := enricher.Enrich(&entry); err != nil {
+			if errors.Is(err, fs.ErrPermission) {
+				source.WarnPermission(s.opts.Warn, c.path, err)
+			}
+			continue
+		}
+		entries = append(entries, entry)
+	}
+
+	return entries, nil
+}
+
+func canonicalizeRoot(p string) string {
+	if abs, err := filepath.Abs(p); err == nil {
+		p = abs
+	}
+	return source.CanonicalizeExisting(p)
 }
 
 func stripTrailingSlashes(p string) string {

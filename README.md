@@ -74,8 +74,8 @@ crumb
 
 ```text
 -rwxr-xr-x  adystag adystag  4.2M Dec 11 10:15  [path]     /usr/local/bin/rg
-lrwxrwxrwx  adystag adystag    38 Dec 10 08:40  [path]     /home/adystag/.local/bin/fd -> /opt/fd/bin/fd  [exempt]
-lrwxrwxrwx  adystag adystag    41 Dec 09 14:22  [nvm]      /home/adystag/.nvm/versions/node/v22.14.0/bin/tsc
+lrwxrwxrwx  adystag adystag    38 Dec 10 08:40  [path]     /home/adystag/.local/bin/fd -> /opt/fd/bin/fd
+drwxr-xr-x  adystag adystag  4.0K Dec 09 14:22  [nvm]      /home/adystag/.nvm/versions/node/v22.14.0
 ----------  -       -       248M  -             [flatpak]  org.mozilla.firefox (user, stable)
 ```
 
@@ -85,12 +85,12 @@ Keep the baseline up to date with `crumb init --force` when you want the current
 
 ## What it scans
 
-- **path** — executables on `$PATH`.
-- **nvm** — every installed Node version under `$NVM_DIR`, active or not.
-- **flatpak** — installed applications via `flatpak list --app`.
-- **plugins** — any command you configure to emit entries.
+- **path** — executables on `$PATH` (snapshotted in the baseline; `$NVM_DIR` is exempt by default when `nvm` is enabled so active Node executables stay visible).
+- **nvm** — every installed Node version directory under `$NVM_DIR/versions/node`, active or not (reported live, not snapshotted).
+- **flatpak** — installed applications via `flatpak list --app` (reported live, not snapshotted).
+- **plugins** — any command you configure to emit entries (snapshotted in the baseline unless listed in `exempt_sources`).
 
-Entries are compared by `(source, id)`, not just by path. That keeps nvm binaries stable when you switch Node versions and keeps Flatpak updates from looking like new installs. Specialized sources win over `$PATH` when they discover the same file.
+Entries are compared by `(source, id)`, not just by path. Specialized built-in sources (`nvm`, `flatpak`) are always listed live rather than recorded in the baseline, while `$PATH` skips Flatpak `exports/bin` and plugins win over `$PATH` when they discover the same canonical file.
 
 ## Commands
 
@@ -102,7 +102,7 @@ Entries are compared by `(source, id)`, not just by path. That keeps nvm binarie
 | `crumb sources` | List configured sources |
 | `crumb version` | Print the version |
 
-Useful flags: `--all` to ignore the baseline, `--source <name>` to restrict a run, `--exempt-path` and `--ignore-path` for one-off overrides, `--json` and `--plain` for machine-readable output, `-j` to set concurrency.
+Useful flags: `--all` to ignore the baseline, `--source <name>` to restrict a run, `--exempt-path` for one-off path exemptions, `--json` and `--plain` for machine-readable output, `-j` to set concurrency.
 
 Exit codes: `0` success, `1` error, `2` partial source failure, `130`/`143` interrupted.
 
@@ -117,11 +117,8 @@ Crumb reads JSONC from `--config`, then `CRUMB_CONFIG`, then `$XDG_CONFIG_HOME/c
   // Always list entries under these paths, even if baselined.
   "exempt_paths": ["~/.local/bin"],
 
-  // Never scan or list entries under these paths.
-  "ignored_paths": ["/usr/sbin"],
-
-  // Show all entries from a source even when baselined.
-  "exempt_sources": ["flatpak"],
+  // Show all entries from a baselined source (such as path or a plugin) even when baselined.
+  "exempt_sources": ["cargo"],
 
   "sources": {
     "path": { "enabled": true },
@@ -139,7 +136,7 @@ Crumb reads JSONC from `--config`, then `CRUMB_CONFIG`, then `$XDG_CONFIG_HOME/c
 }
 ```
 
-Exempt means "still show it"; ignored means "never see it." Longest matching path wins, and CLI flags override the file. Ignored paths are skipped during `init` as well.
+Exempt paths and exempt sources are always listed even when present in the baseline. Built-in `nvm` and `flatpak` are reported live by default and are not snapshotted during `init`.
 
 ## Plugins
 
@@ -169,7 +166,6 @@ Declare it under `plugins` as shown above. Crumb runs the command directly, sets
 - The snapshot is manual; re-run `crumb init --force` to reset the reference.
 - No glob patterns in path rules.
 - No direct `dpkg`, `rpm`, or `pacman` database parsing.
-- Flatpak identity intentionally ignores version, so app updates are not drift.
 
 ## Development
 

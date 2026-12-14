@@ -1,8 +1,7 @@
-// Package filter implements Exempt Path, Ignored Path, and Source-level filtering rules.
+// Package filter implements Exempt Path and Exempt Source rules.
 package filter
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -15,92 +14,36 @@ import (
 	"github.com/adystag/crumb/internal/source"
 )
 
-// ErrConflict indicates an exact path appears in both exempt and ignored rules within the same layer.
-var ErrConflict = errors.New("conflicting exempt and ignored path")
-
-type ruleKind uint8
-
-const (
-	ruleNone ruleKind = iota
-	ruleExempt
-	ruleIgnored
-)
-
-type rule struct {
-	path string
-	kind ruleKind
-}
-
-// Options configures Exempt Path, Ignored Path, and Exempt Source rules.
+// Options configures Exempt Path and Exempt Source rules.
 type Options struct {
-	ConfigExemptPaths  []string
-	ConfigIgnoredPaths []string
-	CLIExemptPaths     []string
-	CLIIgnoredPaths    []string
-	ExemptSources      []string
-	HomeDir            string
-	WorkingDir         string
+	ConfigExemptPaths []string
+	CLIExemptPaths    []string
+	ExemptSources     []string
+	HomeDir           string
+	WorkingDir        string
 }
 
-// Matcher evaluates path and Source filter rules.
+// Matcher evaluates Exempt Path and Exempt Source rules.
 // Its methods are safe for concurrent use by multiple goroutines.
 type Matcher struct {
-	rules         []rule
+	exemptPaths   []string
 	exemptSources map[string]struct{}
 }
 
-// New validates, normalizes, and compiles path and Source rules into a Matcher.
+// New validates, normalizes, and compiles Exempt Path and Exempt Source rules into a Matcher.
 func New(opts Options) (*Matcher, error) {
 	cfgExempt, err := normalizeLayer(opts.ConfigExemptPaths, false, opts.HomeDir, opts.WorkingDir)
 	if err != nil {
 		return nil, fmt.Errorf("config exempt_paths: %w", err)
 	}
-	cfgIgnored, err := normalizeLayer(opts.ConfigIgnoredPaths, false, opts.HomeDir, opts.WorkingDir)
-	if err != nil {
-		return nil, fmt.Errorf("config ignored_paths: %w", err)
-	}
-	if err := checkLayerConflict("config", cfgExempt, cfgIgnored); err != nil {
-		return nil, err
-	}
-
 	cliExempt, err := normalizeLayer(opts.CLIExemptPaths, true, opts.HomeDir, opts.WorkingDir)
 	if err != nil {
 		return nil, fmt.Errorf("CLI --exempt-path: %w", err)
 	}
-	cliIgnored, err := normalizeLayer(opts.CLIIgnoredPaths, true, opts.HomeDir, opts.WorkingDir)
-	if err != nil {
-		return nil, fmt.Errorf("CLI --ignore-path: %w", err)
-	}
-	if err := checkLayerConflict("cli", cliExempt, cliIgnored); err != nil {
-		return nil, err
-	}
 
-	byPath := make(map[string]ruleKind, len(cfgExempt)+len(cfgIgnored)+len(cliExempt)+len(cliIgnored))
-	for _, p := range cfgExempt {
-		byPath[p] = ruleExempt
-	}
-	for _, p := range cfgIgnored {
-		byPath[p] = ruleIgnored
-	}
-	// CLI flags override config rules on the exact same canonical path.
-	for _, p := range cliExempt {
-		byPath[p] = ruleExempt
-	}
-	for _, p := range cliIgnored {
-		byPath[p] = ruleIgnored
-	}
-
-	rules := make([]rule, 0, len(byPath))
-	for p, k := range byPath {
-		rules = append(rules, rule{path: p, kind: k})
-	}
-	// Sort longest path first so the first segment-prefix match is the most specific rule.
-	slices.SortFunc(rules, func(a, b rule) int {
-		if c := cmp.Compare(len(b.path), len(a.path)); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.path, b.path)
-	})
+	exemptPaths := slices.Concat(cfgExempt, cliExempt)
+	slices.Sort(exemptPaths)
+	exemptPaths = slices.Compact(exemptPaths)
 
 	exemptSources := make(map[string]struct{}, len(opts.ExemptSources))
 	for _, s := range opts.ExemptSources {
@@ -110,30 +53,26 @@ func New(opts Options) (*Matcher, error) {
 	}
 
 	return &Matcher{
-		rules:         rules,
+		exemptPaths:   exemptPaths,
 		exemptSources: exemptSources,
 	}, nil
 }
 
-// IsIgnored reports whether path matches an Ignored Path rule after precedence resolution.
-func (m *Matcher) IsIgnored(path string) bool {
-	if m == nil || path == "" {
-		return false
-	}
-	matched, ok := m.matchPath(path)
-	return ok && matched.kind == ruleIgnored
-}
-
-// IsExemptPath reports whether path matches an Exempt Path rule after precedence resolution.
+// IsExemptPath reports whether path matches an Exempt Path rule.
 func (m *Matcher) IsExemptPath(path string) bool {
-	if m == nil || path == "" {
+	if m == nil || path == "" || !filepath.IsAbs(path) {
 		return false
 	}
-	matched, ok := m.matchPath(path)
-	return ok && matched.kind == ruleExempt
+	canon := canonicalizeCandidate(path)
+	for _, p := range m.exemptPaths {
+		if source.HasSegmentPrefix(canon, p) {
+			return true
+		}
+	}
+	return false
 }
 
-// IsExemptSource reports whether source is listed in exempt_sources.
+// IsExemptSource reports whether source is listed as an Exempt Source.
 func (m *Matcher) IsExemptSource(source string) bool {
 	if m == nil || source == "" {
 		return false
@@ -143,53 +82,14 @@ func (m *Matcher) IsExemptSource(source string) bool {
 }
 
 // IsExempt reports whether an Entry with (source, path) is exempt from Baseline suppression.
-// Any matching Ignored Path overrides both Exempt Path and Exempt Source.
 func (m *Matcher) IsExempt(source, path string) bool {
 	if m == nil {
 		return false
 	}
-	if path != "" {
-		matched, ok := m.matchPath(path)
-		if ok {
-			return matched.kind == ruleExempt
-		}
+	if m.IsExemptSource(source) {
+		return true
 	}
-	return m.IsExemptSource(source)
-}
-
-// ShouldSkipDir reports whether a directory can be skipped completely during scanning.
-// It returns true when dir is ignored and no Exempt Path rule is nested underneath dir.
-func (m *Matcher) ShouldSkipDir(dir string) bool {
-	if m == nil || dir == "" {
-		return false
-	}
-	canon := canonicalizeCandidate(dir)
-	matched, ok := m.matchCanonical(canon)
-	if !ok || matched.kind != ruleIgnored {
-		return false
-	}
-	for _, r := range m.rules {
-		if r.kind == ruleExempt && len(r.path) > len(canon) && source.HasSegmentPrefix(r.path, canon) {
-			return false
-		}
-	}
-	return true
-}
-
-func (m *Matcher) matchPath(path string) (rule, bool) {
-	if !filepath.IsAbs(path) {
-		return rule{}, false
-	}
-	return m.matchCanonical(canonicalizeCandidate(path))
-}
-
-func (m *Matcher) matchCanonical(canon string) (rule, bool) {
-	for _, r := range m.rules {
-		if source.HasSegmentPrefix(canon, r.path) {
-			return r, true
-		}
-	}
-	return rule{}, false
+	return m.IsExemptPath(path)
 }
 
 func normalizeLayer(paths []string, allowRelative bool, homeDir, workingDir string) ([]string, error) {
@@ -210,22 +110,6 @@ func normalizeLayer(paths []string, allowRelative bool, homeDir, workingDir stri
 		out = append(out, norm)
 	}
 	return out, nil
-}
-
-func checkLayerConflict(layer string, exempt, ignored []string) error {
-	if len(exempt) == 0 || len(ignored) == 0 {
-		return nil
-	}
-	ignSet := make(map[string]struct{}, len(ignored))
-	for _, p := range ignored {
-		ignSet[p] = struct{}{}
-	}
-	for _, p := range exempt {
-		if _, ok := ignSet[p]; ok {
-			return fmt.Errorf("%w in %s layer: %s", ErrConflict, layer, p)
-		}
-	}
-	return nil
 }
 
 func normalizeRulePath(raw string, allowRelative bool, homeDir, workingDir string) (string, error) {
