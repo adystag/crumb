@@ -321,7 +321,7 @@ func runAudit(ctx context.Context, req auditRequest) int {
 		return 1
 	}
 
-	sources, defaultExemptPaths := buildSources(workers, req.global.verbose, cfg, selectedSources, false, req.opts, req.errLine)
+	sources, defaultExemptPaths := buildAuditSources(workers, req.global.verbose, cfg, selectedSources, req.opts, req.errLine)
 
 	cfgExemptPaths := append(slices.Clone(cfg.ExemptPaths), defaultExemptPaths...)
 	exemptSources := slices.Clone(cfg.ExemptSources)
@@ -436,7 +436,7 @@ func runInit(
 		}
 	}
 
-	sources, _ := buildSources(workers, g.verbose, cfg, nil, true, opts, errLine)
+	sources := buildInitSources(workers, g.verbose, cfg, opts, errLine)
 	res, err := (audit.Runner{Workers: workers}).Run(ctx, sources)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -728,96 +728,94 @@ func resolveWorkers(g *globalFlags, cfg config.Config, opts Options, errLine fun
 	return workers, true
 }
 
-func buildSources(
+type pathExempter interface {
+	ExemptPaths() []string
+}
+
+func buildAllSources(
+	workers int,
+	verbose bool,
+	cfg config.Config,
+	opts Options,
+	errLine func(string),
+) []source.Source {
+	if opts.Sources != nil {
+		return opts.Sources
+	}
+
+	pathEnv := opts.PathEnv
+	if pathEnv == "" {
+		pathEnv = os.Getenv("PATH")
+	}
+
+	var verboseFn func(string)
+	if verbose {
+		verboseFn = func(msg string) { errLine("crumb: " + msg) }
+	}
+
+	enricher := &source.Enricher{}
+	nvmSrc := nvm.New(nvm.Options{
+		NVMDir:        os.Getenv("NVM_DIR"),
+		XDGConfigHome: os.Getenv("XDG_CONFIG_HOME"),
+		HomeDir:       os.Getenv("HOME"),
+		Enricher:      enricher,
+		Warn:          errLine,
+		Verbose:       verboseFn,
+	})
+	flatpakSrc := flatpak.New(flatpak.Options{
+		PathEnv: pathEnv,
+	})
+
+	specialized := make([]source.Source, 0, 2+len(cfg.Plugins))
+	specialized = append(specialized, nvmSrc, flatpakSrc)
+	for _, p := range cfg.Plugins {
+		timeout, err := time.ParseDuration(p.Timeout)
+		if err != nil || timeout <= 0 {
+			timeout = plugin.DefaultTimeout
+		}
+		specialized = append(specialized, plugin.New(plugin.Options{
+			Name:     p.Name,
+			Command:  p.Command,
+			Timeout:  timeout,
+			Enricher: enricher,
+			Warn:     errLine,
+			Verbose:  verboseFn,
+		}))
+	}
+
+	var ownedPaths []string
+	for _, src := range specialized {
+		if !cfg.SourceEnabled(src.Name()) {
+			continue
+		}
+		if owner, ok := src.(source.PathOwner); ok {
+			ownedPaths = append(ownedPaths, owner.OwnedPaths()...)
+		}
+	}
+
+	pathSrc := pathsrc.New(pathsrc.Options{
+		PathEnv:    pathEnv,
+		Workers:    workers,
+		OwnedPaths: ownedPaths,
+		Enricher:   enricher,
+		Warn:       errLine,
+		Verbose:    verboseFn,
+	})
+
+	return append([]source.Source{pathSrc}, specialized...)
+}
+
+func buildAuditSources(
 	workers int,
 	verbose bool,
 	cfg config.Config,
 	selected map[string]struct{},
-	forInit bool,
 	opts Options,
 	errLine func(string),
 ) ([]source.Source, []string) {
-	var all []source.Source
+	all := buildAllSources(workers, verbose, cfg, opts, errLine)
+
 	var defaultExemptPaths []string
-
-	if opts.Sources != nil {
-		all = opts.Sources
-		if cfg.SourceEnabled("nvm") {
-			for _, src := range all {
-				if nvmSrc, ok := src.(*nvm.Source); ok {
-					if root, ok := nvmSrc.RootDir(); ok {
-						defaultExemptPaths = append(defaultExemptPaths, root)
-					}
-				}
-			}
-		}
-	} else {
-		pathEnv := opts.PathEnv
-		if pathEnv == "" {
-			pathEnv = os.Getenv("PATH")
-		}
-
-		var verboseFn func(string)
-		if verbose {
-			verboseFn = func(msg string) { errLine("crumb: " + msg) }
-		}
-
-		enricher := &source.Enricher{}
-		nvmSrc := nvm.New(nvm.Options{
-			NVMDir:        os.Getenv("NVM_DIR"),
-			XDGConfigHome: os.Getenv("XDG_CONFIG_HOME"),
-			HomeDir:       os.Getenv("HOME"),
-			Enricher:      enricher,
-			Warn:          errLine,
-			Verbose:       verboseFn,
-		})
-		if cfg.SourceEnabled("nvm") {
-			if root, ok := nvmSrc.RootDir(); ok {
-				defaultExemptPaths = append(defaultExemptPaths, root)
-			}
-		}
-		flatpakSrc := flatpak.New(flatpak.Options{
-			PathEnv: pathEnv,
-		})
-
-		specialized := make([]source.Source, 0, 2+len(cfg.Plugins))
-		specialized = append(specialized, nvmSrc, flatpakSrc)
-		for _, p := range cfg.Plugins {
-			timeout, err := time.ParseDuration(p.Timeout)
-			if err != nil || timeout <= 0 {
-				timeout = plugin.DefaultTimeout
-			}
-			specialized = append(specialized, plugin.New(plugin.Options{
-				Name:     p.Name,
-				Command:  p.Command,
-				Timeout:  timeout,
-				Enricher: enricher,
-				Warn:     errLine,
-				Verbose:  verboseFn,
-			}))
-		}
-		var ownedPaths []string
-		for _, src := range specialized {
-			if !cfg.SourceEnabled(src.Name()) {
-				continue
-			}
-			if owner, ok := src.(source.PathOwner); ok {
-				ownedPaths = append(ownedPaths, owner.OwnedPaths()...)
-			}
-		}
-
-		pathSrc := pathsrc.New(pathsrc.Options{
-			PathEnv:    pathEnv,
-			Workers:    workers,
-			OwnedPaths: ownedPaths,
-			Enricher:   enricher,
-			Warn:       errLine,
-			Verbose:    verboseFn,
-		})
-
-		all = append([]source.Source{pathSrc}, specialized...)
-	}
-
 	filtered := make([]source.Source, 0, len(all))
 	for _, src := range all {
 		if src == nil {
@@ -827,8 +825,8 @@ func buildSources(
 		if !cfg.SourceEnabled(name) {
 			continue
 		}
-		if forInit && config.IsSpecializedBuiltinSource(name) {
-			continue
+		if exempter, ok := src.(pathExempter); ok {
+			defaultExemptPaths = append(defaultExemptPaths, exempter.ExemptPaths()...)
 		}
 		if selected != nil {
 			if _, ok := selected[name]; !ok {
@@ -838,6 +836,29 @@ func buildSources(
 		filtered = append(filtered, src)
 	}
 	return filtered, defaultExemptPaths
+}
+
+func buildInitSources(
+	workers int,
+	verbose bool,
+	cfg config.Config,
+	opts Options,
+	errLine func(string),
+) []source.Source {
+	all := buildAllSources(workers, verbose, cfg, opts, errLine)
+
+	filtered := make([]source.Source, 0, len(all))
+	for _, src := range all {
+		if src == nil {
+			continue
+		}
+		name := src.Name()
+		if !cfg.SourceEnabled(name) || config.IsSpecializedBuiltinSource(name) {
+			continue
+		}
+		filtered = append(filtered, src)
+	}
+	return filtered
 }
 
 func writeAuditOutput(w io.Writer, entries []model.Entry, jsonOut, plainOut bool) error {

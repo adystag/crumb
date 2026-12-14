@@ -45,9 +45,49 @@ func (s *Source) Name() string {
 	return sourceName
 }
 
-// RootDir returns the canonical $NVM_DIR path when an nvm root exists.
+// RootDir returns the absolute canonical $NVM_DIR path when an nvm root exists.
 func (s *Source) RootDir() (string, bool) {
-	return s.resolveRoot()
+	if nvmDir := stripTrailingSlashes(s.opts.NVMDir); nvmDir != "" {
+		if isExistingDir(nvmDir) {
+			return canonicalizeRoot(nvmDir), true
+		}
+		return "", false
+	}
+
+	if xdg := stripTrailingSlashes(s.opts.XDGConfigHome); xdg != "" {
+		candidate := filepath.Join(xdg, "nvm")
+		if isExistingDir(candidate) {
+			return canonicalizeRoot(candidate), true
+		}
+	}
+
+	home := stripTrailingSlashes(s.opts.HomeDir)
+	if home != "" {
+		for _, rel := range []string{filepath.Join(".config", "nvm"), ".nvm"} {
+			candidate := filepath.Join(home, rel)
+			if isExistingDir(candidate) {
+				return canonicalizeRoot(candidate), true
+			}
+		}
+	}
+
+	return "", false
+}
+
+// ExemptPaths returns the canonical $NVM_DIR root (plus the canonical target of
+// versions/node when it symlinks outside $NVM_DIR) so active Node executables on
+// $PATH are always listed by default when nvm is enabled.
+func (s *Source) ExemptPaths() []string {
+	root, ok := s.RootDir()
+	if !ok {
+		return nil
+	}
+	paths := []string{root}
+	versionsDir := filepath.Join(root, "versions", "node")
+	if canonVersions := source.CanonicalizeExisting(versionsDir); canonVersions != versionsDir && !source.HasSegmentPrefix(canonVersions, root) {
+		paths = append(paths, canonVersions)
+	}
+	return paths
 }
 
 type versionCandidate struct {
@@ -62,12 +102,12 @@ func (s *Source) Discover(ctx context.Context) ([]model.Entry, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	root, ok := s.resolveRoot()
+	root, ok := s.RootDir()
 	if !ok {
 		return nil, source.ErrUnavailable
 	}
 
-	versionsDir := source.CanonicalizeExisting(filepath.Join(root, "versions", "node"))
+	versionsDir := filepath.Join(root, "versions", "node")
 	if s.opts.Verbose != nil {
 		s.opts.Verbose(fmt.Sprintf("nvm: scanning %s", versionsDir))
 	}
@@ -188,32 +228,11 @@ func (s *Source) Discover(ctx context.Context) ([]model.Entry, error) {
 	return entries, nil
 }
 
-func (s *Source) resolveRoot() (string, bool) {
-	if nvmDir := stripTrailingSlashes(s.opts.NVMDir); nvmDir != "" {
-		if isExistingDir(nvmDir) {
-			return source.CanonicalizeExisting(nvmDir), true
-		}
-		return "", false
+func canonicalizeRoot(p string) string {
+	if abs, err := filepath.Abs(p); err == nil {
+		p = abs
 	}
-
-	if xdg := stripTrailingSlashes(s.opts.XDGConfigHome); xdg != "" {
-		candidate := filepath.Join(xdg, "nvm")
-		if isExistingDir(candidate) {
-			return source.CanonicalizeExisting(candidate), true
-		}
-	}
-
-	home := stripTrailingSlashes(s.opts.HomeDir)
-	if home != "" {
-		for _, rel := range []string{filepath.Join(".config", "nvm"), ".nvm"} {
-			candidate := filepath.Join(home, rel)
-			if isExistingDir(candidate) {
-				return source.CanonicalizeExisting(candidate), true
-			}
-		}
-	}
-
-	return "", false
+	return source.CanonicalizeExisting(p)
 }
 
 func stripTrailingSlashes(p string) string {

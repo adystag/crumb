@@ -120,16 +120,23 @@ func TestMatcherExemptSources(t *testing.T) {
 		t.Fatalf("filter.New() error: %v", err)
 	}
 
-	if !m.IsExempt("flatpak", "") {
-		t.Errorf("flatpak should be exempt")
+	tests := []struct {
+		name   string
+		source string
+		path   string
+		want   bool
+	}{
+		{name: "pathless exempt source flatpak", source: "flatpak", path: "", want: true},
+		{name: "exempt source nvm", source: "nvm", path: "/home/u/.nvm/versions/node/v22.14.0", want: true},
+		{name: "exempt path under non-exempt source", source: "path", path: "/home/u/.local/bin/fd", want: true},
+		{name: "non-exempt path and source", source: "path", path: "/usr/bin/ls", want: false},
 	}
-	if !m.IsExempt("nvm", "/home/u/.nvm/versions/node/v22.14.0") {
-		t.Errorf("nvm v22 should be exempt via exempt_sources")
-	}
-	if !m.IsExempt("path", "/home/u/.local/bin/fd") {
-		t.Errorf("path under ~/.local/bin should be exempt via exempt_paths")
-	}
-	if m.IsExempt("path", "/usr/bin/ls") {
-		t.Errorf("/usr/bin/ls should not be exempt")
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := m.IsExempt(tc.source, tc.path); got != tc.want {
+				t.Errorf("IsExempt(%q, %q) = %v, want %v", tc.source, tc.path, got, tc.want)
+			}
+		})
 	}
 }

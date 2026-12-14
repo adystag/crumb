@@ -85,7 +85,7 @@ Keep the baseline up to date with `crumb init --force` when you want the current
 
 ## What it scans
 
-- **path** — executables on `$PATH` (snapshotted in the baseline; `$NVM_DIR` is exempt by default when `nvm` is enabled so active Node binaries stay visible).
+- **path** — executables on `$PATH` (snapshotted in the baseline; `$NVM_DIR` is exempt by default when `nvm` is enabled so active Node executables stay visible).
 - **nvm** — every installed Node version directory under `$NVM_DIR/versions/node`, active or not (reported live, not snapshotted).
 - **flatpak** — installed applications via `flatpak list --app` (reported live, not snapshotted).
 - **plugins** — any command you configure to emit entries (snapshotted in the baseline unless listed in `exempt_sources`).
@@ -166,7 +166,6 @@ Declare it under `plugins` as shown above. Crumb runs the command directly, sets
 - The snapshot is manual; re-run `crumb init --force` to reset the reference.
 - No glob patterns in path rules.
 - No direct `dpkg`, `rpm`, or `pacman` database parsing.
-- Flatpak identity intentionally ignores version, so app updates are not drift.
 
 ## Development
 

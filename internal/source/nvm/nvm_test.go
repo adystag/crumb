@@ -119,6 +119,59 @@ func TestResolveRootOrderAndUnavailable(t *testing.T) {
 			t.Errorf("step 4 RootDir() = (%q, %v), want (%q, true)", got, ok, legacyDir)
 		}
 	})
+
+	t.Run("relative NVM_DIR resolves to absolute canonical root and ExemptPaths", func(t *testing.T) {
+		root := t.TempDir()
+		relNVM := filepath.Join(root, "rel-nvm")
+		v22Dir := filepath.Join(relNVM, "versions", "node", "v22.14.0")
+		writeExec(t, filepath.Join(v22Dir, "bin", "node"), 0o755)
+		t.Chdir(root)
+
+		src := nvm.New(nvm.Options{NVMDir: "./rel-nvm"})
+		gotRoot, ok := src.RootDir()
+		if !ok || !filepath.IsAbs(gotRoot) || gotRoot != relNVM {
+			t.Fatalf("RootDir() = (%q, %v), want absolute (%q, true)", gotRoot, ok, relNVM)
+		}
+		if gotExempt := src.ExemptPaths(); !slices.Equal(gotExempt, []string{relNVM}) {
+			t.Errorf("ExemptPaths() = %v, want [%s]", gotExempt, relNVM)
+		}
+
+		entries, err := src.Discover(t.Context())
+		if err != nil {
+			t.Fatalf("Discover() error = %v", err)
+		}
+		if len(entries) != 1 || entries[0].ID != v22Dir || entries[0].Path != v22Dir {
+			t.Errorf("Discover() = %+v, want single entry with ID/Path %q", entries, v22Dir)
+		}
+	})
+
+	t.Run("symlinked versions/node preserves canonical nvm path and adds target to ExemptPaths", func(t *testing.T) {
+		root := t.TempDir()
+		nvmDir := filepath.Join(root, ".nvm")
+		externalNodes := filepath.Join(root, "external-nodes")
+		writeExec(t, filepath.Join(externalNodes, "v22.14.0", "bin", "node"), 0o755)
+		if err := os.MkdirAll(filepath.Join(nvmDir, "versions"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(externalNodes, filepath.Join(nvmDir, "versions", "node")); err != nil {
+			t.Fatal(err)
+		}
+
+		src := nvm.New(nvm.Options{NVMDir: nvmDir})
+		wantExempt := []string{nvmDir, externalNodes}
+		if got := src.ExemptPaths(); !slices.Equal(got, wantExempt) {
+			t.Errorf("ExemptPaths() = %v, want %v", got, wantExempt)
+		}
+
+		entries, err := src.Discover(t.Context())
+		if err != nil {
+			t.Fatalf("Discover() error = %v", err)
+		}
+		wantPath := filepath.Join(nvmDir, "versions", "node", "v22.14.0")
+		if len(entries) != 1 || entries[0].ID != wantPath || entries[0].Path != wantPath {
+			t.Errorf("Discover() = %+v, want single entry with ID/Path %q", entries, wantPath)
+		}
+	})
 }
 
 func writeExec(t *testing.T, path string, mode fs.FileMode) {

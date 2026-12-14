@@ -1607,6 +1607,41 @@ func TestRunNVMSourceIntegrationVersionsActivePathAndToggle(t *testing.T) {
 	if !strings.Contains(stdout.String(), "[path]") || !strings.Contains(stdout.String(), eslintPath) || strings.Contains(stdout.String(), "[nvm]") {
 		t.Errorf("stdout with nvm disabled = %q, want [path] entries from active v20Bin and no [nvm]", stdout.String())
 	}
+
+	// 6. Relative NVM_DIR works without aborting filter validation, and stale nvm entries in an older
+	//    baseline.json are never suppressed.
+	staleBaseline := filepath.Join(root, "stale-baseline.json")
+	stale := baseline.New(time.Now(), "0.1.0", []string{"nvm", "path"}, []model.Entry{
+		{Source: "nvm", ID: v22Dir, Name: "v22.14.0", Path: v22Dir},
+		{Source: "nvm", ID: v20Dir, Name: "v20.11.1", Path: v20Dir},
+		{Source: "path", ID: filepath.Join(usrBin, "rg"), Name: "rg", Path: filepath.Join(usrBin, "rg")},
+		{Source: "path", ID: filepath.Join(v22Bin, "node"), Name: "node", Path: filepath.Join(v22Bin, "node")},
+	})
+	if err := baseline.Save(t.Context(), staleBaseline, stale); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(root)
+	t.Setenv("NVM_DIR", "./.nvm")
+	stdout.Reset()
+	stderr.Reset()
+	code = cli.Run(t.Context(), []string{"--baseline", staleBaseline, "--plain"}, cli.Options{
+		Stdout:     &stdout,
+		Stderr:     &stderr,
+		PathEnv:    v22Bin + ":" + usrBin,
+		SoftNofile: 1024,
+		GOMAXPROCS: 2,
+	})
+	if code != 0 {
+		t.Fatalf("audit with relative NVM_DIR and stale baseline exit = %d, want 0 (stderr=%q)", code, stderr.String())
+	}
+	for _, want := range []string{v20Dir, v22Dir, filepath.Join(v22Bin, "node")} {
+		if !strings.Contains(stdout.String(), want) {
+			t.Errorf("audit with stale baseline missing %q:\n%s", want, stdout.String())
+		}
+	}
+	if strings.Contains(stdout.String(), filepath.Join(usrBin, "rg")) {
+		t.Errorf("audit with stale baseline leaked baselined rg:\n%s", stdout.String())
+	}
 }
 
 func TestRunFlatpakDiscoveryOwnershipBaselineAndExemptSources(t *testing.T) {
@@ -1769,6 +1804,34 @@ func TestRunFlatpakDiscoveryOwnershipBaselineAndExemptSources(t *testing.T) {
 	}
 	if strings.Contains(stdout.String(), "[exempt]") {
 		t.Errorf("unexpected [exempt] marker in stdout:\n%s", stdout.String())
+	}
+
+	// 6. Stale flatpak entries in an older baseline.json are never suppressed.
+	stalePath := filepath.Join(root, "stale-flatpak-baseline.json")
+	staleBase := baseline.New(time.Now(), "0.1.0", []string{"flatpak", "path"}, []model.Entry{
+		{Source: "flatpak", ID: "user/org.mozilla.firefox/x86_64/stable", Name: "org.mozilla.firefox"},
+		{Source: "path", ID: filepath.Join(binDir, "rg"), Name: "rg", Path: filepath.Join(binDir, "rg")},
+	})
+	if err := baseline.Save(t.Context(), stalePath, staleBase); err != nil {
+		t.Fatal(err)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	code = cli.Run(t.Context(), []string{"--baseline", stalePath, "--plain"}, cli.Options{
+		Stdout:     &stdout,
+		Stderr:     &stderr,
+		PathEnv:    pathEnv,
+		SoftNofile: 1024,
+		GOMAXPROCS: 2,
+	})
+	if code != 0 {
+		t.Fatalf("audit with stale flatpak baseline exit = %d, want 0 (stderr=%q)", code, stderr.String())
+	}
+	if !strings.Contains(stdout.String(), "user/org.mozilla.firefox/x86_64/stable") {
+		t.Errorf("stale baselined flatpak was suppressed:\n%s", stdout.String())
+	}
+	if strings.Contains(stdout.String(), filepath.Join(binDir, "rg")) {
+		t.Errorf("baselined rg leaked:\n%s", stdout.String())
 	}
 }
 
@@ -2273,12 +2336,12 @@ func TestRunMultiSourceEcosystemHealthyAndErrUnavailable(t *testing.T) {
 		if code != 0 || stderr.Len() != 0 {
 			t.Fatalf("post-init audit got code=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
 		}
-		var baseAuditItems []map[string]any
-		if err := json.Unmarshal(stdout.Bytes(), &baseAuditItems); err != nil {
+		var baseAuditEntries []map[string]any
+		if err := json.Unmarshal(stdout.Bytes(), &baseAuditEntries); err != nil {
 			t.Fatalf("invalid json: %v\n%s", err, stdout.String())
 		}
-		if len(baseAuditItems) != 3 {
-			t.Fatalf("post-init audit got %d items (%+v), want 3 (flatpak:firefox, nvm:v22.14.0, path:v22/bin/node)", len(baseAuditItems), baseAuditItems)
+		if len(baseAuditEntries) != 3 {
+			t.Fatalf("post-init audit got %d entries (%+v), want 3 (flatpak:firefox, nvm:v22.14.0, path:v22/bin/node)", len(baseAuditEntries), baseAuditEntries)
 		}
 
 		// Add new drift across all 4 ecosystems and verify canonical order + tags.
@@ -2675,7 +2738,7 @@ func TestRunAuditPartialFailureTotalFailureAndPathOwnerExclusions(t *testing.T) 
 		}
 	})
 
-	t.Run("failing nvm source exits 2 while $PATH still discovers active nvm binaries and other path entries", func(t *testing.T) {
+	t.Run("failing nvm source exits 2 while $PATH still discovers active nvm executables and other path entries", func(t *testing.T) {
 		isolateHostEnv(t)
 
 		root := t.TempDir()

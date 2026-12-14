@@ -2,7 +2,6 @@
 package filter
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -42,28 +41,9 @@ func New(opts Options) (*Matcher, error) {
 		return nil, fmt.Errorf("CLI --exempt-path: %w", err)
 	}
 
-	seen := make(map[string]struct{}, len(cfgExempt)+len(cliExempt))
-	exemptPaths := make([]string, 0, len(cfgExempt)+len(cliExempt))
-	for _, p := range cfgExempt {
-		if _, ok := seen[p]; ok {
-			continue
-		}
-		seen[p] = struct{}{}
-		exemptPaths = append(exemptPaths, p)
-	}
-	for _, p := range cliExempt {
-		if _, ok := seen[p]; ok {
-			continue
-		}
-		seen[p] = struct{}{}
-		exemptPaths = append(exemptPaths, p)
-	}
-	slices.SortFunc(exemptPaths, func(a, b string) int {
-		if c := cmp.Compare(len(b), len(a)); c != 0 {
-			return c
-		}
-		return cmp.Compare(a, b)
-	})
+	exemptPaths := slices.Concat(cfgExempt, cliExempt)
+	slices.Sort(exemptPaths)
+	exemptPaths = slices.Compact(exemptPaths)
 
 	exemptSources := make(map[string]struct{}, len(opts.ExemptSources))
 	for _, s := range opts.ExemptSources {

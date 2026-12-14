@@ -20,7 +20,6 @@ type DirScanOptions struct {
 	SourceName string
 	Enricher   *Enricher
 	Warn       func(msg string)
-	Metadata   func(entryName string) map[string]string
 }
 
 // ScanDirs executes scanDir concurrently over dirs using up to workers goroutines
@@ -149,9 +148,6 @@ func ScanExecDir(ctx context.Context, dir string, opts DirScanOptions) ([]model.
 			ID:     fullPath,
 			Name:   name,
 			Path:   fullPath,
-		}
-		if opts.Metadata != nil {
-			entry.Metadata = opts.Metadata(name)
 		}
 		if err := enricher.Enrich(&entry); err != nil {
 			if errors.Is(err, fs.ErrPermission) {
